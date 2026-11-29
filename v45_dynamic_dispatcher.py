@@ -23,6 +23,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Set
 
 SKIP_STATUSES = {"COMPLETED", "CAPACITY_CAP_REVIEW", "WAF_BLOCKED_DETAIL", "NO_SITEMAP_FOUND"}
+V5_OWNED_DOMAINS = {
+    "bienici.com", "olx.pl", "olx.ua", "olx.ro", "chotot.com",
+    "mudah.my", "olx.bg", "olx.kz", "olx.pt", "olx.uz",
+}
 
 
 def load_portal_state(portal_dir: Path) -> Dict[str, Any]:
@@ -91,6 +95,8 @@ def build_dynamic_matrix(manifest_path: Path, state_dir: Path, max_runners: int 
     for batch in data.get("batches", {}).values():
         for entry in batch:
             dom = entry["domain"].strip().lower()
+            if dom in V5_OWNED_DOMAINS:
+                continue
             if dom not in portals_by_domain:
                 portals_by_domain[dom] = {
                     "domain": dom,

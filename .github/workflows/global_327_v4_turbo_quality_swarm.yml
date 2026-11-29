@@ -19,9 +19,9 @@ on:
         required: false
         default: '0'
       workers:
-        description: 'Concurrent HTTP/2 workers per runner (default 64)'
+        description: 'Concurrent HTTP/2 workers per runner (default 32)'
         required: false
-        default: '64'
+        default: '32'
 
 jobs:
   select_v45_matrix:
@@ -91,7 +91,7 @@ jobs:
           MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
           SHARD_SZ="${{ github.event.inputs.shard_size || '50000' }}"
           MAX_U="${{ github.event.inputs.max_urls || '0' }}"
-          WRK="${{ github.event.inputs.workers || '64' }}"
+          WRK="${{ github.event.inputs.workers || '32' }}"
           python3 universal_cloud_worker_v4.py \
             --domain "${{ matrix.domain }}" \
             --country-code "${{ matrix.cc }}" \
