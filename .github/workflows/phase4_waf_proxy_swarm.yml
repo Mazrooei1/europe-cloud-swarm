@@ -1,0 +1,104 @@
+name: Phase 4 WAF-Blocked Proxy Swarm (30 Hetzner Lanes -> portals_v4)
+
+on:
+  schedule:
+    # Dedicated 30-lane Phase 4 allocation on self-hosted Hetzner Arm64 pool
+    - cron: '15 */5 * * *'
+  workflow_dispatch:
+    inputs:
+      max_minutes:
+        description: 'Soft time budget per runner in minutes (default 290 = 4h50m)'
+        required: false
+        default: '290'
+      shard_size:
+        description: 'Records per verified shard (default 50000)'
+        required: false
+        default: '50000'
+      workers:
+        description: 'Concurrent HTTP/2 workers per lane (default 12 for WAF politeness)'
+        required: false
+        default: '12'
+
+concurrency:
+  group: phase4-waf-proxy-30-lanes
+  cancel-in-progress: false
+
+jobs:
+  extract_phase4_waf_portals:
+    name: Phase 4 ${{ matrix.domain }} (${{ matrix.cc }})
+    runs-on: [self-hosted, Linux, ARM64, hetzner]
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 30
+      matrix:
+        include:
+          - { domain: leboncoin.fr, cc: FR, capacity: 3200000 }
+          - { domain: olx.com.br, cc: BR, capacity: 2600000 }
+          - { domain: kleinanzeigen.de, cc: DE, capacity: 2500000 }
+          - { domain: sahibinden.com, cc: TR, capacity: 2200000 }
+          - { domain: zillow.com, cc: US, capacity: 2100000 }
+          - { domain: marktplaats.nl, cc: NL, capacity: 1900000 }
+          - { domain: realtor.com, cc: US, capacity: 1800000 }
+          - { domain: milanuncios.com, cc: ES, capacity: 1800000 }
+          - { domain: idealista.com, cc: ES, capacity: 1600000 }
+          - { domain: zapimoveis.com.br, cc: BR, capacity: 1400000 }
+          - { domain: vivareal.com.br, cc: BR, capacity: 1200000 }
+          - { domain: subito.it, cc: IT, capacity: 1200000 }
+          - { domain: immobiliare.it, cc: IT, capacity: 1100000 }
+          - { domain: seloger.com, cc: FR, capacity: 950000 }
+          - { domain: immobilienscout24.de, cc: DE, capacity: 900000 }
+          - { domain: idealista.it, cc: IT, capacity: 850000 }
+          - { domain: fotocasa.es, cc: ES, capacity: 750000 }
+          - { domain: casa.it, cc: IT, capacity: 650000 }
+          - { domain: rightmove.co.uk, cc: GB, capacity: 650000 }
+          - { domain: zoopla.co.uk, cc: GB, capacity: 550000 }
+          - { domain: idealista.pt, cc: PT, capacity: 500000 }
+          - { domain: pisos.com, cc: ES, capacity: 480000 }
+          - { domain: immoweb.be, cc: BE, capacity: 450000 }
+          - { domain: funda.nl, cc: NL, capacity: 420000 }
+          - { domain: logic-immo.com, cc: FR, capacity: 400000 }
+          - { domain: pap.fr, cc: FR, capacity: 350000 }
+          - { domain: willhaben.at, cc: AT, capacity: 350000 }
+          - { domain: hemnet.se, cc: SE, capacity: 300000 }
+          - { domain: propertyfinder.ae, cc: AE, capacity: 250000 }
+          - { domain: bayut.com, cc: AE, capacity: 250000 }
+
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Verify Pre-Baked Python & rclone Environment
+        run: |
+          command -v rclone >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq rclone)
+          python3 -c "import curl_cffi, bs4, lxml" 2>/dev/null || pip3 install --break-system-packages -q -r requirements.txt
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Run Phase 4 WAF-Resilient Worker (Proxy-Ready via HTTP_PROXY Secret)
+        env:
+          HTTP_PROXY: ${{ secrets.HTTP_PROXY }}
+          HTTPS_PROXY: ${{ secrets.HTTP_PROXY }}
+        run: |
+          MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
+          SHARD_SZ="${{ github.event.inputs.shard_size || '50000' }}"
+          WRK="${{ github.event.inputs.workers || '12' }}"
+          if [ -n "$HTTP_PROXY" ]; then
+            echo "[Phase 4] Rotating residential proxy configured via HTTP_PROXY secret."
+          else
+            echo "[Phase 4] Running direct TLS-impersonated probe/extract (add HTTP_PROXY GitHub Secret for strict DataDome/PX portals)."
+          fi
+          python3 universal_cloud_worker_v4.py \
+            --domain "${{ matrix.domain }}" \
+            --country-code "${{ matrix.cc }}" \
+            --capacity "${{ matrix.capacity }}" \
+            --workers "$WRK" \
+            --shard-size "$SHARD_SZ" \
+            --batch-size 10000 \
+            --max-minutes "$MAX_M" \
+            --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals_v4/${{ matrix.domain }}"

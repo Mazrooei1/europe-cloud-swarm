@@ -88,7 +88,8 @@ def upload_and_verify_md5(local_dir: Path, remote_dir: str) -> tuple[bool, dict]
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--lane", type=int, required=True, help="Lane index 0..3 (20% GitHub runner cap)")
+    ap.add_argument("--lane", type=int, required=True, help="Lane index 0..(num_lanes-1)")
+    ap.add_argument("--num-lanes", type=int, default=20, help="Total parallel lanes (default 20 GitHub runners)")
     ap.add_argument("--max-minutes", type=int, default=290, help="Soft runtime budget in minutes")
     ap.add_argument("--max-projects", type=int, default=0, help="Optional project cap for smoke tests (0=unlimited)")
     ap.add_argument("--rclone-root", default="gdrive:Global_Project_Brochures_Database")
@@ -109,12 +110,19 @@ def main():
     subprocess.run(["rclone", "copyto", f"{master_remote}/lane_{args.lane}_ledger.jsonl", str(ledger_path)], check=False)
 
     done_ids = set()
-    if ledger_path.exists():
-        for line in ledger_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                done_ids.add(json.loads(line)["project_id"])
-            except Exception:
-                pass
+    # Also load legacy 4-lane ledgers (0..3) so scaling to 20 lanes never reprocesses completed projects
+    for legacy_lane in range(4):
+        lpath = work_root / f"legacy_lane_{legacy_lane}_ledger.jsonl"
+        if legacy_lane != args.lane:
+            subprocess.run(["rclone", "copyto", f"{master_remote}/lane_{legacy_lane}_ledger.jsonl", str(lpath)], check=False)
+        else:
+            lpath = ledger_path
+        if lpath.exists():
+            for line in lpath.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    done_ids.add(json.loads(line)["project_id"])
+                except Exception:
+                    pass
 
     print(f"[Lane {args.lane}] Loaded queue. Already processed in lane: {len(done_ids):,}", flush=True)
 
@@ -132,7 +140,7 @@ def main():
     with queue_csv.open(encoding="utf-8") as f:
         reader = csv.DictReader(f)
         for row in reader:
-            if int(row["lane"]) != args.lane:
+            if (int(row["rank"]) - 1) % args.num_lanes != args.lane:
                 continue
             pid = row["project_id"]
             if pid in done_ids:

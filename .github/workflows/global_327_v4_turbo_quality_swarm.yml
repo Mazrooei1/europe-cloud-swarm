@@ -55,7 +55,7 @@ jobs:
           MATRIX_JSON=$(python3 v45_dynamic_dispatcher.py build \
             --manifest v4_global_portals.json \
             --state-dir /tmp/v45_state \
-            --max-runners 125)
+            --max-runners 95)
           echo "matrix=$MATRIX_JSON" >> "$GITHUB_OUTPUT"
           echo "Generated matrix: $MATRIX_JSON"
 
@@ -67,7 +67,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 125
+      max-parallel: 95
       matrix: ${{ fromJson(needs.select_v45_matrix.outputs.matrix) }}
 
     steps:

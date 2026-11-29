@@ -1,4 +1,4 @@
-name: Global Project Brochure Engine (4-Lane 20% Cap -> 53,539 Projects)
+name: Global Project Brochure Engine (20-Lane Full GitHub Pool -> 53,539 Projects)
 
 on:
   schedule:
@@ -14,21 +14,21 @@ on:
         required: false
         default: '0'
 
-# Strictly prevents overlapping runs from exceeding 20% (4 of 20 public runners)
+# Uses all 20 free GitHub-hosted runners exclusively for Brochure Engine
 concurrency:
   group: global-project-brochure-swarm
   cancel-in-progress: false
 
 jobs:
   extract_project_brochures:
-    name: Brochure Lane ${{ matrix.lane }} (5% CPU / 1 of 4)
+    name: Brochure Lane ${{ matrix.lane }} (1 of 20 GH Runners)
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 20
       matrix:
-        lane: [0, 1, 2, 3]
+        lane: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
 
     steps:
       - name: Checkout Cloud Swarm Repository
@@ -52,12 +52,13 @@ jobs:
           mkdir -p ~/.config/rclone
           printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
 
-      - name: Run 4-Lane Max-Depth Official Brochure Worker
+      - name: Run 20-Lane Max-Depth Official Brochure Worker
         run: |
           MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
           MAX_P="${{ github.event.inputs.max_projects || '0' }}"
           python3 brochure_engine/brochure_worker.py \
             --lane "${{ matrix.lane }}" \
+            --num-lanes 20 \
             --max-minutes "$MAX_M" \
             --max-projects "$MAX_P" \
             --rclone-root "gdrive:Global_Project_Brochures_Database"
@@ -87,7 +88,7 @@ jobs:
           mkdir -p ~/.config/rclone
           printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
 
-      - name: Consolidate All Lanes into Master SQLite & CSVs on Google Drive
+      - name: Consolidate All 20 Lanes into Master SQLite & CSVs on Google Drive
         run: |
           python3 brochure_engine/consolidate_master_db.py \
             --rclone-root "gdrive:Global_Project_Brochures_Database"
