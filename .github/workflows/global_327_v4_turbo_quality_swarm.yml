@@ -1,4 +1,4 @@
-name: Engine v4.5 Dynamic Sharded Quality Swarm (20 Active Runners 24/7 -> portals_v4)
+name: Engine v4.5 Dynamic Sharded Quality Swarm (125 Hetzner Lanes -> portals_v4)
 
 on:
   # PAUSED: 143/143 open-sitemap manifest 100% swept; all 20 runners now dedicated to Engine v5.0 JSON API Swarm
@@ -55,7 +55,7 @@ jobs:
           MATRIX_JSON=$(python3 v45_dynamic_dispatcher.py build \
             --manifest v4_global_portals.json \
             --state-dir /tmp/v45_state \
-            --max-runners 20)
+            --max-runners 125)
           echo "matrix=$MATRIX_JSON" >> "$GITHUB_OUTPUT"
           echo "Generated matrix: $MATRIX_JSON"
 
@@ -63,26 +63,21 @@ jobs:
     name: v4.5 ${{ matrix.label }} (${{ matrix.cc }})
     needs: select_v45_matrix
     if: ${{ needs.select_v45_matrix.outputs.matrix != '{"include":[]}' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 330
+    runs-on: [self-hosted, Linux, ARM64, hetzner]
+    timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: 125
       matrix: ${{ fromJson(needs.select_v45_matrix.outputs.matrix) }}
 
     steps:
       - name: Checkout Cloud Swarm Repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install Dependencies & rclone
+      - name: Verify Pre-Baked Python & rclone Environment
         run: |
-          pip install -r requirements.txt
-          sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+          command -v rclone >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq rclone)
+          python3 -c "import curl_cffi, bs4, lxml" 2>/dev/null || pip3 install --break-system-packages -q -r requirements.txt
 
       - name: Configure rclone Google Drive Remote
         env:

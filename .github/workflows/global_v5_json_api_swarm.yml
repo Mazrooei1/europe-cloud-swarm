@@ -1,8 +1,8 @@
-name: Engine v5.0 JSON API Swarm (10 Mega-Portals, 20 Runners -> portals_v4)
+name: Engine v5.0 JSON API Swarm (10 Mega-Portals, 100 Hetzner Lanes -> portals_v4)
 
 on:
   schedule:
-    # Runs every 5 hours (aligned to 4h50m soft budget) at $0/mo on Public GitHub Actions
+    # Runs every 5 hours (aligned to 4h50m soft budget) on self-hosted Hetzner Arm64 pool
     - cron: '0 */5 * * *'
   workflow_dispatch:
     inputs:
@@ -22,58 +22,70 @@ on:
         description: 'Concurrent HTTP/2 workers per runner (default 8 — polite high-yield JSON APIs)'
         required: false
         default: '8'
+      scale:
+        description: 'Partition multiplier (default 5 => 100 parallel Hetzner lanes; 1 => 20 lanes)'
+        required: false
+        default: '5'
 
 jobs:
+  build_v5_matrix:
+    name: Build Scaled v5.1 Partition Matrix (Up to 125 Hetzner Lanes)
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - name: Generate Scaled Partition Matrix
+        id: gen
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          scale = max(1, min(6, int("${{ github.event.inputs.scale || '5' }}")))
+          base = [
+              ("bienici", "bienici.com", "FR", 952000, 4),
+              ("olx_v1",  "olx.pl",      "PL", 1500000, 3),
+              ("olx_v1",  "olx.ua",      "UA", 1200000, 3),
+              ("olx_v1",  "olx.ro",      "RO", 800000, 2),
+              ("chotot",  "chotot.com",  "VN", 400000, 2),
+              ("mudah",   "mudah.my",    "MY", 351000, 2),
+              ("olx_v1",  "olx.bg",      "BG", 500000, 1),
+              ("olx_v1",  "olx.kz",      "KZ", 500000, 1),
+              ("olx_v1",  "olx.pt",      "PT", 400000, 1),
+              ("olx_v1",  "olx.uz",      "UZ", 260000, 1),
+          ]
+          include = []
+          for adapter, domain, cc, cap, base_parts in base:
+              n = base_parts * scale
+              for p in range(n):
+                  include.append({
+                      "adapter": adapter,
+                      "domain": domain,
+                      "cc": cc,
+                      "capacity": cap,
+                      "partition_id": p,
+                      "num_partitions": n,
+                      "label": f"{domain} (p{p+1}/{n})",
+                  })
+          print(f"matrix={json.dumps({'include': include})}")
+          PY
+
   extract_v5_api_shards:
     name: v5.0 ${{ matrix.label }} (${{ matrix.cc }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 330
+    needs: build_v5_matrix
+    runs-on: [self-hosted, Linux, ARM64, hetzner]
+    timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 20
-      matrix:
-        include:
-          # France bienici.com (~952k live listings) -> 4 parallel runners
-          - { adapter: bienici, domain: bienici.com, cc: FR, capacity: 952000, partition_id: 0, num_partitions: 4, label: "bienici.com (p1/4)" }
-          - { adapter: bienici, domain: bienici.com, cc: FR, capacity: 952000, partition_id: 1, num_partitions: 4, label: "bienici.com (p2/4)" }
-          - { adapter: bienici, domain: bienici.com, cc: FR, capacity: 952000, partition_id: 2, num_partitions: 4, label: "bienici.com (p3/4)" }
-          - { adapter: bienici, domain: bienici.com, cc: FR, capacity: 952000, partition_id: 3, num_partitions: 4, label: "bienici.com (p4/4)" }
-          # Poland olx.pl (~1.5M) -> 3 parallel runners
-          - { adapter: olx_v1, domain: olx.pl, cc: PL, capacity: 1500000, partition_id: 0, num_partitions: 3, label: "olx.pl (p1/3)" }
-          - { adapter: olx_v1, domain: olx.pl, cc: PL, capacity: 1500000, partition_id: 1, num_partitions: 3, label: "olx.pl (p2/3)" }
-          - { adapter: olx_v1, domain: olx.pl, cc: PL, capacity: 1500000, partition_id: 2, num_partitions: 3, label: "olx.pl (p3/3)" }
-          # Ukraine olx.ua (~1.2M) -> 3 parallel runners
-          - { adapter: olx_v1, domain: olx.ua, cc: UA, capacity: 1200000, partition_id: 0, num_partitions: 3, label: "olx.ua (p1/3)" }
-          - { adapter: olx_v1, domain: olx.ua, cc: UA, capacity: 1200000, partition_id: 1, num_partitions: 3, label: "olx.ua (p2/3)" }
-          - { adapter: olx_v1, domain: olx.ua, cc: UA, capacity: 1200000, partition_id: 2, num_partitions: 3, label: "olx.ua (p3/3)" }
-          # Romania olx.ro (~800k) -> 2 parallel runners
-          - { adapter: olx_v1, domain: olx.ro, cc: RO, capacity: 800000, partition_id: 0, num_partitions: 2, label: "olx.ro (p1/2)" }
-          - { adapter: olx_v1, domain: olx.ro, cc: RO, capacity: 800000, partition_id: 1, num_partitions: 2, label: "olx.ro (p2/2)" }
-          # Vietnam chotot.com (~400k+) -> 2 parallel runners
-          - { adapter: chotot, domain: chotot.com, cc: VN, capacity: 400000, partition_id: 0, num_partitions: 2, label: "chotot.com (p1/2)" }
-          - { adapter: chotot, domain: chotot.com, cc: VN, capacity: 400000, partition_id: 1, num_partitions: 2, label: "chotot.com (p2/2)" }
-          # Malaysia mudah.my (~351k) -> 2 parallel runners
-          - { adapter: mudah, domain: mudah.my, cc: MY, capacity: 351000, partition_id: 0, num_partitions: 2, label: "mudah.my (p1/2)" }
-          - { adapter: mudah, domain: mudah.my, cc: MY, capacity: 351000, partition_id: 1, num_partitions: 2, label: "mudah.my (p2/2)" }
-          # Bulgaria, Kazakhstan, Portugal, Uzbekistan OLX -> 1 runner each
-          - { adapter: olx_v1, domain: olx.bg, cc: BG, capacity: 500000, partition_id: 0, num_partitions: 1, label: "olx.bg" }
-          - { adapter: olx_v1, domain: olx.kz, cc: KZ, capacity: 500000, partition_id: 0, num_partitions: 1, label: "olx.kz" }
-          - { adapter: olx_v1, domain: olx.pt, cc: PT, capacity: 400000, partition_id: 0, num_partitions: 1, label: "olx.pt" }
-          - { adapter: olx_v1, domain: olx.uz, cc: UZ, capacity: 260000, partition_id: 0, num_partitions: 1, label: "olx.uz" }
+      max-parallel: 125
+      matrix: ${{ fromJson(needs.build_v5_matrix.outputs.matrix) }}
 
     steps:
       - name: Checkout Cloud Swarm Repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Install Dependencies & rclone
+      - name: Verify Pre-Baked Python & rclone Environment
         run: |
-          pip install -r requirements.txt
-          sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+          command -v rclone >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq rclone)
+          python3 -c "import curl_cffi, bs4, lxml" 2>/dev/null || pip3 install --break-system-packages -q -r requirements.txt
 
       - name: Configure rclone Google Drive Remote
         env:
