@@ -1,0 +1,93 @@
+name: Global Project Brochure Engine (4-Lane 20% Cap -> 53,539 Projects)
+
+on:
+  schedule:
+    - cron: '15 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      max_minutes:
+        description: 'Soft time budget per runner in minutes (default 290 = 4h50m)'
+        required: false
+        default: '290'
+      max_projects:
+        description: 'Optional project cap per lane for smoke tests (0 = unlimited)'
+        required: false
+        default: '0'
+
+# Strictly prevents overlapping runs from exceeding 20% (4 of 20 public runners)
+concurrency:
+  group: global-project-brochure-swarm
+  cancel-in-progress: false
+
+jobs:
+  extract_project_brochures:
+    name: Brochure Lane ${{ matrix.lane }} (5% CPU / 1 of 4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        lane: [0, 1, 2, 3]
+
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install rclone, Tesseract EN/AR OCR, and Python Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rclone tesseract-ocr tesseract-ocr-ara
+          pip install -q -r brochure_engine/requirements.txt
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Run 4-Lane Max-Depth Official Brochure Worker
+        run: |
+          MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
+          MAX_P="${{ github.event.inputs.max_projects || '0' }}"
+          python3 brochure_engine/brochure_worker.py \
+            --lane "${{ matrix.lane }}" \
+            --max-minutes "$MAX_M" \
+            --max-projects "$MAX_P" \
+            --rclone-root "gdrive:Global_Project_Brochures_Database"
+
+  consolidate_brochure_master_db:
+    name: Consolidate Master Brochures SQLite/CSV/Audit JSON
+    needs: extract_project_brochures
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install rclone
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Consolidate All Lanes into Master SQLite & CSVs on Google Drive
+        run: |
+          python3 brochure_engine/consolidate_master_db.py \
+            --rclone-root "gdrive:Global_Project_Brochures_Database"

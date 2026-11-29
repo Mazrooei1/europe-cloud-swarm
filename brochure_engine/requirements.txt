@@ -1,0 +1,4 @@
+curl_cffi>=0.7.0
+pymupdf>=1.24.0
+pillow>=10.0.0
+pytesseract>=0.3.10

@@ -9,3 +9,5 @@ __pycache__/
 .DS_Store
 /tmp/
 shards/
+
+brochure_engine/data/
