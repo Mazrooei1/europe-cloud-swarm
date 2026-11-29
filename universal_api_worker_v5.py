@@ -818,11 +818,20 @@ def run_olx_br_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], 
             r = sess.get(url, timeout=14)
             if r.status_code != 200:
                 break
+            ads = []
             m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', r.text, re.S)
-            if not m:
-                break
-            nd = json.loads(m.group(1))
-            ads = (nd.get("props") or {}).get("pageProps", {}).get("ads") or []
+            if m:
+                nd = json.loads(m.group(1))
+                ads = (nd.get("props") or {}).get("pageProps", {}).get("ads") or []
+            if not ads:
+                # Next.js App Router RSC payload: escaped \"ads\":[{\"subject\":...
+                pos = r.text.find('\\"ads\\":[{\\"subject\\"')
+                if pos != -1:
+                    raw_chunk = r.text[pos + 8:pos + 400000].replace('\\"', '"').replace('\\\\', '\\')
+                    try:
+                        ads, _ = json.JSONDecoder().raw_decode(raw_chunk)
+                    except Exception:
+                        ads = []
             if not ads:
                 break
             for ad in ads:
@@ -833,7 +842,7 @@ def run_olx_br_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], 
                     if lid in seen:
                         continue
                     seen.add(lid)
-                p_raw = re.sub(r"[^\d]", "", str(ad.get("price") or ""))
+                p_raw = re.sub(r"[^\d]", "", str(ad.get("priceValue") or ad.get("price") or ""))
                 price_val = float(p_raw) if p_raw else None
                 imgs = [i.get("original") or i.get("thumbnail") or "" for i in (ad.get("images") or []) if isinstance(i, dict)]
                 imgs = [u for u in imgs if u]
