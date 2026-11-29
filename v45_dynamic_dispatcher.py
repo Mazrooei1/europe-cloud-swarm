@@ -128,52 +128,68 @@ def build_dynamic_matrix(manifest_path: Path, state_dir: Path, max_runners: int 
     # 3. In-progress portals with 0 rows yet (sorted by remaining sitemaps descending)
     active_zero_rows.sort(key=lambda x: (-x["rem_sm"], -x["capacity"]))
 
-    matrix: List[Dict[str, Any]] = []
+    # Allocate partitions across Tiers A, B, C, then scale up proportionally to saturate 100% of max_runners
+    allocs: List[Dict[str, Any]] = []
 
-    def add_sharded(portal: Dict[str, Any], desired_parts: int) -> None:
-        slots_left = max_runners - len(matrix)
-        if slots_left <= 0:
+    def add_alloc(portal: Dict[str, Any], initial_parts: int, max_cap: int) -> None:
+        if sum(a["parts"] for a in allocs) >= max_runners:
             return
-        k = min(desired_parts, slots_left)
-        if portal["rem_sm"] > 0:
-            k = min(k, portal["rem_sm"])
-        k = max(1, k)
-        for p in range(k):
+        slots_left = max_runners - sum(a["parts"] for a in allocs)
+        cap = min(max_cap, portal["rem_sm"]) if portal["rem_sm"] > 0 else max_cap
+        cap = max(1, cap)
+        k = max(1, min(initial_parts, cap, slots_left))
+        allocs.append({"portal": portal, "parts": k, "max_cap": cap})
+
+    # Tier A: Proven IN_PROGRESS mega-portals
+    for p in active_with_data:
+        rem = p["rem_sm"]
+        if rem >= 5000:
+            parts, cap = 16, 40
+        elif rem >= 500:
+            parts, cap = 8, 25
+        elif rem >= 100:
+            parts, cap = 4, 16
+        elif rem >= 20:
+            parts, cap = 2, 8
+        else:
+            parts, cap = 1, max(1, rem)
+        add_alloc(p, parts, cap)
+
+    # Tier B: UNSTARTED portals (scaled by capacity so mega-portals fan out across lanes)
+    for p in unstarted:
+        cap_lanes = max(1, min(20, int(p["capacity"] // 150000) or 1))
+        add_alloc(p, min(4, cap_lanes), cap_lanes)
+
+    # Tier C: IN_PROGRESS zero-row portals
+    for p in active_zero_rows:
+        cap_lanes = max(1, min(8, p["rem_sm"] if p["rem_sm"] > 0 else 2))
+        add_alloc(p, 1, cap_lanes)
+
+    # Zero-Idle-Slots Pass: keep expanding eligible portals until all max_runners slots are saturated
+    while sum(a["parts"] for a in allocs) < max_runners:
+        progressed = False
+        for a in allocs:
+            if sum(x["parts"] for x in allocs) >= max_runners:
+                break
+            if a["parts"] < a["max_cap"]:
+                a["parts"] += 1
+                progressed = True
+        if not progressed:
+            break
+
+    matrix: List[Dict[str, Any]] = []
+    for a in allocs:
+        portal = a["portal"]
+        k = a["parts"]
+        for idx in range(k):
             matrix.append({
                 "domain": portal["domain"],
                 "cc": portal["cc"],
                 "capacity": portal["capacity"],
-                "partition_id": p,
+                "partition_id": idx,
                 "num_partitions": k,
-                "label": f"{portal['domain']} (p{p + 1}/{k})" if k > 1 else portal["domain"],
+                "label": f"{portal['domain']} (p{idx + 1}/{k})" if k > 1 else portal["domain"],
             })
-
-    # Tier A: Allocate multi-runner partitions to proven IN_PROGRESS mega-portals
-    for p in active_with_data:
-        if len(matrix) >= max_runners:
-            break
-        rem = p["rem_sm"]
-        if rem >= 5000:
-            parts = 6
-        elif rem >= 200:
-            parts = 3
-        elif rem >= 50:
-            parts = 2
-        else:
-            parts = 1
-        add_sharded(p, parts)
-
-    # Tier B: Fill remaining slots with UNSTARTED portals (1 runner each)
-    for p in unstarted:
-        if len(matrix) >= max_runners:
-            break
-        add_sharded(p, 1)
-
-    # Tier C: Fill any leftover slots with IN_PROGRESS zero-row portals
-    for p in active_zero_rows:
-        if len(matrix) >= max_runners:
-            break
-        add_sharded(p, 1)
 
     print(
         f"[v4.5 Dispatcher] Total={len(portals_by_domain)} | Skipped={skipped_counts} | "
