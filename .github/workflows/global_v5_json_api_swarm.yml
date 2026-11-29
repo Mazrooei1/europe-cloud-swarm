@@ -1,0 +1,135 @@
+name: Engine v5.0 JSON API Swarm (10 Mega-Portals, 20 Runners -> portals_v4)
+
+on:
+  schedule:
+    # Runs every 5 hours (aligned to 4h50m soft budget) at $0/mo on Public GitHub Actions
+    - cron: '0 */5 * * *'
+  workflow_dispatch:
+    inputs:
+      max_minutes:
+        description: 'Soft time budget per runner in minutes (default 290 = 4h50m)'
+        required: false
+        default: '290'
+      shard_size:
+        description: 'Records per verified uncompressed .sqlite/.csv/.jsonl shard (default 50000)'
+        required: false
+        default: '50000'
+      max_items:
+        description: 'Optional item cap per runner for quick smoke tests (0 = unlimited)'
+        required: false
+        default: '0'
+      workers:
+        description: 'Concurrent HTTP/2 workers per runner (default 8 — polite high-yield JSON APIs)'
+        required: false
+        default: '8'
+
+jobs:
+  extract_v5_api_shards:
+    name: v5.0 ${{ matrix.label }} (${{ matrix.cc }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        include:
+          # France bienici.com (~952k live listings) -> 4 parallel runners
+          - { adapter: bienici, domain: bienici.com, cc: FR, capacity: 952000, partition_id: 0, num_partitions: 4, label: "bienici.com (p1/4)" }
+          - { adapter: bienici, domain: bienici.com, cc: FR, capacity: 952000, partition_id: 1, num_partitions: 4, label: "bienici.com (p2/4)" }
+          - { adapter: bienici, domain: bienici.com, cc: FR, capacity: 952000, partition_id: 2, num_partitions: 4, label: "bienici.com (p3/4)" }
+          - { adapter: bienici, domain: bienici.com, cc: FR, capacity: 952000, partition_id: 3, num_partitions: 4, label: "bienici.com (p4/4)" }
+          # Poland olx.pl (~1.5M) -> 3 parallel runners
+          - { adapter: olx_v1, domain: olx.pl, cc: PL, capacity: 1500000, partition_id: 0, num_partitions: 3, label: "olx.pl (p1/3)" }
+          - { adapter: olx_v1, domain: olx.pl, cc: PL, capacity: 1500000, partition_id: 1, num_partitions: 3, label: "olx.pl (p2/3)" }
+          - { adapter: olx_v1, domain: olx.pl, cc: PL, capacity: 1500000, partition_id: 2, num_partitions: 3, label: "olx.pl (p3/3)" }
+          # Ukraine olx.ua (~1.2M) -> 3 parallel runners
+          - { adapter: olx_v1, domain: olx.ua, cc: UA, capacity: 1200000, partition_id: 0, num_partitions: 3, label: "olx.ua (p1/3)" }
+          - { adapter: olx_v1, domain: olx.ua, cc: UA, capacity: 1200000, partition_id: 1, num_partitions: 3, label: "olx.ua (p2/3)" }
+          - { adapter: olx_v1, domain: olx.ua, cc: UA, capacity: 1200000, partition_id: 2, num_partitions: 3, label: "olx.ua (p3/3)" }
+          # Romania olx.ro (~800k) -> 2 parallel runners
+          - { adapter: olx_v1, domain: olx.ro, cc: RO, capacity: 800000, partition_id: 0, num_partitions: 2, label: "olx.ro (p1/2)" }
+          - { adapter: olx_v1, domain: olx.ro, cc: RO, capacity: 800000, partition_id: 1, num_partitions: 2, label: "olx.ro (p2/2)" }
+          # Vietnam chotot.com (~400k+) -> 2 parallel runners
+          - { adapter: chotot, domain: chotot.com, cc: VN, capacity: 400000, partition_id: 0, num_partitions: 2, label: "chotot.com (p1/2)" }
+          - { adapter: chotot, domain: chotot.com, cc: VN, capacity: 400000, partition_id: 1, num_partitions: 2, label: "chotot.com (p2/2)" }
+          # Malaysia mudah.my (~351k) -> 2 parallel runners
+          - { adapter: mudah, domain: mudah.my, cc: MY, capacity: 351000, partition_id: 0, num_partitions: 2, label: "mudah.my (p1/2)" }
+          - { adapter: mudah, domain: mudah.my, cc: MY, capacity: 351000, partition_id: 1, num_partitions: 2, label: "mudah.my (p2/2)" }
+          # Bulgaria, Kazakhstan, Portugal, Uzbekistan OLX -> 1 runner each
+          - { adapter: olx_v1, domain: olx.bg, cc: BG, capacity: 500000, partition_id: 0, num_partitions: 1, label: "olx.bg" }
+          - { adapter: olx_v1, domain: olx.kz, cc: KZ, capacity: 500000, partition_id: 0, num_partitions: 1, label: "olx.kz" }
+          - { adapter: olx_v1, domain: olx.pt, cc: PT, capacity: 400000, partition_id: 0, num_partitions: 1, label: "olx.pt" }
+          - { adapter: olx_v1, domain: olx.uz, cc: UZ, capacity: 260000, partition_id: 0, num_partitions: 1, label: "olx.uz" }
+
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies & rclone
+        run: |
+          pip install -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Run Engine v5.0 JSON API Worker
+        run: |
+          MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
+          SHARD_SZ="${{ github.event.inputs.shard_size || '50000' }}"
+          MAX_I="${{ github.event.inputs.max_items || '0' }}"
+          WRK="${{ github.event.inputs.workers || '8' }}"
+          python3 universal_api_worker_v5.py \
+            --adapter "${{ matrix.adapter }}" \
+            --domain "${{ matrix.domain }}" \
+            --country-code "${{ matrix.cc }}" \
+            --capacity "${{ matrix.capacity }}" \
+            --partition-id "${{ matrix.partition_id }}" \
+            --num-partitions "${{ matrix.num_partitions }}" \
+            --workers "$WRK" \
+            --shard-size "$SHARD_SZ" \
+            --batch-size 10000 \
+            --max-minutes "$MAX_M" \
+            --max-items "$MAX_I" \
+            --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals_v4/${{ matrix.domain }}"
+
+  merge_v5_checkpoints:
+    name: Merge Sharded Partition Checkpoints -> Dashboard Totals
+    needs: extract_v5_api_shards
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Install rclone
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Pull Partition Checkpoints & Merge Canonical Totals
+        run: |
+          mkdir -p /tmp/v5_merge
+          rclone copy \
+            --include "checkpoint*.json" \
+            --include "portal_totals*.json" \
+            --transfers 32 --checkers 32 \
+            "gdrive:Global_Cloud_Swarm_Exports/portals_v4" /tmp/v5_merge || true
+          python3 v45_dynamic_dispatcher.py merge \
+            --state-dir /tmp/v5_merge \
+            --rclone-root "gdrive:Global_Cloud_Swarm_Exports/portals_v4"

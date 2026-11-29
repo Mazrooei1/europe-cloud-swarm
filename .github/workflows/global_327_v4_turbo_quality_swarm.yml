@@ -1,9 +1,9 @@
 name: Engine v4.5 Dynamic Sharded Quality Swarm (20 Active Runners 24/7 -> portals_v4)
 
 on:
-  schedule:
-    # Runs every 5 hours (aligned to 4h50m soft budget) so all 20 runners stay busy ~24/7
-    - cron: '0 */5 * * *'
+  # PAUSED: 143/143 open-sitemap manifest 100% swept; all 20 runners now dedicated to Engine v5.0 JSON API Swarm
+  # schedule:
+  #   - cron: '0 */5 * * *'
   workflow_dispatch:
     inputs:
       max_minutes:
