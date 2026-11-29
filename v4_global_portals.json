@@ -1,7 +1,7 @@
 {
   "description": "Engine v4.0 Turbo High-Accuracy Global Swarm (All Remaining Open-Sitemap Portals, Strict Run-Number Rotation)",
-  "total_portals": 143,
-  "batch_count": 8,
+  "total_portals": 148,
+  "batch_count": 9,
   "batches": {
     "v4_batch_1": [
       {
@@ -732,6 +732,33 @@
         "domain": "krogsveen.no",
         "cc": "NO",
         "capacity": 15000
+      }
+    ],
+    "v4_batch_9_phase3_sitemaps": [
+      {
+        "domain": "avito.ru",
+        "cc": "RU",
+        "capacity": 4500000
+      },
+      {
+        "domain": "99acres.com",
+        "cc": "IN",
+        "capacity": 1100000
+      },
+      {
+        "domain": "kijiji.ca",
+        "cc": "CA",
+        "capacity": 950000
+      },
+      {
+        "domain": "zambianhome.com",
+        "cc": "ZM",
+        "capacity": 100000
+      },
+      {
+        "domain": "pbazaar.com",
+        "cc": "BD",
+        "capacity": 100000
       }
     ]
   }

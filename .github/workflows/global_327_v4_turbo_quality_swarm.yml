@@ -1,9 +1,9 @@
 name: Engine v4.5 Dynamic Sharded Quality Swarm (125 Hetzner Lanes -> portals_v4)
 
 on:
-  # PAUSED: 143/143 open-sitemap manifest 100% swept; all 20 runners now dedicated to Engine v5.0 JSON API Swarm
-  # schedule:
-  #   - cron: '0 */5 * * *'
+  schedule:
+    # Staggered 5-hour cron on 125-lane self-hosted Hetzner Arm64 pool
+    - cron: '30 */5 * * *'
   workflow_dispatch:
     inputs:
       max_minutes:
