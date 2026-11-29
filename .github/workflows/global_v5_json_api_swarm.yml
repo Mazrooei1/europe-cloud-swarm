@@ -1,4 +1,4 @@
-name: Engine v5.0 JSON API Swarm (10 Mega-Portals, 100 Hetzner Lanes -> portals_v4)
+name: Engine v5.0 JSON API Swarm (10 Mega-Portals, 120 Hetzner Lanes -> portals_v4)
 
 on:
   schedule:
@@ -23,9 +23,9 @@ on:
         required: false
         default: '8'
       scale:
-        description: 'Partition multiplier (default 5 => 100 parallel Hetzner lanes; 1 => 20 lanes)'
+        description: 'Partition multiplier (default 6 => 120 parallel Hetzner lanes; 1 => 20 lanes)'
         required: false
-        default: '5'
+        default: '6'
 
 jobs:
   build_v5_matrix:
@@ -39,7 +39,7 @@ jobs:
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
-          scale = max(1, min(6, int("${{ github.event.inputs.scale || '5' }}")))
+          scale = max(1, min(6, int("${{ github.event.inputs.scale || '6' }}")))
           base = [
               ("bienici", "bienici.com", "FR", 952000, 4),
               ("olx_v1",  "olx.pl",      "PL", 1500000, 3),
