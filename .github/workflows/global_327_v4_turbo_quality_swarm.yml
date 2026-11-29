@@ -26,7 +26,7 @@ on:
 jobs:
   select_v45_matrix:
     name: Build Dynamic 20-Runner Sharded Matrix (Zero Idle Slots)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64, hetzner]
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
@@ -109,7 +109,7 @@ jobs:
     name: Merge Sharded Partition Checkpoints -> Dashboard Totals
     needs: extract_v45_shards
     if: always()
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, ARM64, hetzner]
     timeout-minutes: 15
     steps:
       - name: Checkout Cloud Swarm Repository
