@@ -17,6 +17,7 @@ import argparse
 import concurrent.futures
 import json
 import logging
+import random
 import re
 import shutil
 import sqlite3
@@ -64,15 +65,21 @@ def get_api_session() -> cffi_requests.Session:
     return sess
 
 
+_REQUEST_JITTER_SEC = 0.0
+
+
 def api_get_json(url: str, headers: Optional[Dict[str, str]] = None, timeout: int = 12, retries: int = 2) -> Optional[Dict[str, Any]]:
     sess = get_api_session()
+    if _REQUEST_JITTER_SEC > 0:
+        time.sleep(random.uniform(_REQUEST_JITTER_SEC * 0.5, _REQUEST_JITTER_SEC * 1.5))
     for attempt in range(retries + 1):
         try:
             r = sess.get(url, headers=headers, timeout=timeout)
             if r.status_code == 200:
                 return r.json()
-            if r.status_code in (429, 500, 502, 503, 504) and attempt < retries:
-                time.sleep(2.5 * (attempt + 1))
+            if r.status_code in (403, 429, 500, 502, 503, 504) and attempt < retries:
+                backoff = (4.0 if r.status_code in (403, 429) else 2.0) * (attempt + 1)
+                time.sleep(backoff + random.uniform(0.2, 1.0))
                 continue
             return None
         except Exception:
@@ -171,20 +178,21 @@ def _make_record(
 # ==================== ADAPTER 1: BIENICI (France, ~952k) ==================== #
 def build_bienici_tasks() -> List[Dict[str, Any]]:
     tasks: List[Dict[str, Any]] = []
-    # Price bands cover entire French market cleanly under the 2,400 adsTotalLimit per slice
+    # Finer EUR 15k-25k mid-price bands + 7 area bands keep every French slice under the 2,400 adsTotalLimit
     buy_bands = [
-        (0, 75000), (75001, 110000), (110001, 140000), (140001, 170000),
-        (170001, 200000), (200001, 230000), (230001, 260000), (260001, 290000),
-        (290001, 325000), (325001, 360000), (360001, 400000), (400001, 450000),
-        (450001, 500000), (500001, 575000), (575001, 650000), (650001, 750000),
-        (750001, 900000), (900001, 1150000), (1150001, 1500000), (1500001, 2500000),
-        (2500001, 50000000),
+        (0, 60000), (60001, 85000), (85001, 105000), (105001, 125000),
+        (125001, 145000), (145001, 165000), (165001, 185000), (185001, 205000),
+        (205001, 225000), (225001, 245000), (245001, 265000), (265001, 285000),
+        (285001, 310000), (310001, 335000), (335001, 360000), (360001, 390000),
+        (390001, 425000), (425001, 465000), (465001, 515000), (515001, 575000),
+        (575001, 650000), (650001, 750000), (750001, 900000), (900001, 1150000),
+        (1150001, 1500000), (1500001, 2500000), (2500001, 50000000),
     ]
     rent_bands = [
         (0, 450), (451, 550), (551, 650), (651, 750), (751, 850), (851, 950),
         (951, 1100), (1101, 1300), (1301, 1600), (1601, 2200), (2201, 50000),
     ]
-    area_bands = [(0, 45), (46, 75), (76, 110), (111, 160), (161, 10000)]
+    area_bands = [(0, 30), (31, 50), (51, 70), (71, 90), (91, 120), (121, 170), (171, 10000)]
 
     for ptype in ("flat", "house", "land", "parking", "loft", "castle", "townhouse", "commercial"):
         for pmin, pmax in buy_bands:
@@ -578,13 +586,45 @@ def _flush_v5_shard_bg(
     return shard_rows
 
 
+def _slice_key(adapter: str, task: Dict[str, Any]) -> str:
+    return f"{adapter}|" + "|".join(f"{k}={task[k]}" for k in sorted(task.keys()))
+
+
+def _check_ledger_frozen(domain: str, work_dir: Path, rclone_dest: str) -> bool:
+    """Checks canonical global_extraction_ledger.json to guarantee 0% rework on sealed portals."""
+    ledger_path = Path("global_extraction_ledger.json")
+    if rclone_dest:
+        remote_ledger = "gdrive:Global_Cloud_Swarm_Exports/telemetry/global_extraction_ledger.json"
+        dl = work_dir / "global_extraction_ledger.json"
+        if rclone_cmd(["copyto", remote_ledger, str(dl)], check=False, retries=1) and dl.exists():
+            ledger_path = dl
+    if not ledger_path.exists():
+        return False
+    try:
+        data = json.loads(ledger_path.read_text(encoding="utf-8"))
+        entry = (data.get("portals") or {}).get(domain)
+        if entry and entry.get("freeze") is True:
+            logger.info(
+                "[%s] FROZEN in canonical ledger (source=%s, rows=%s, acc=%s%%) -> ZERO-REWORK SKIP.",
+                domain, entry.get("canonical_source"), entry.get("verified_rows"), entry.get("accuracy_pct"),
+            )
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Engine v5.0 JSON Search/Pagination API Worker")
+    global _REQUEST_JITTER_SEC
+    parser = argparse.ArgumentParser(description="Engine v5.1 Zero-Rework JSON Search/Pagination API Worker")
     parser.add_argument("--adapter", required=True, choices=["bienici", "olx_v1", "chotot", "mudah"])
     parser.add_argument("--domain", required=True)
     parser.add_argument("--country-code", required=True)
     parser.add_argument("--capacity", type=int, default=500000)
     parser.add_argument("--workers", type=int, default=24)
+    parser.add_argument("--jitter", type=float, default=0.0, help="Polite per-request jitter in seconds (e.g. 0.25 for OLX/Mudah)")
+    parser.add_argument("--early-abort-acc", type=float, default=70.0, help="200-row early-abort min accuracy %% (0 to disable)")
+    parser.add_argument("--ignore-ledger", action="store_true", help="Bypass canonical ledger freeze check")
     parser.add_argument("--shard-size", type=int, default=50000)
     parser.add_argument("--batch-size", type=int, default=10000)
     parser.add_argument("--max-minutes", type=int, default=290)
@@ -595,6 +635,7 @@ def main() -> None:
     parser.add_argument("--rclone-dest", default="")
     args = parser.parse_args()
 
+    _REQUEST_JITTER_SEC = max(0.0, float(args.jitter))
     domain = args.domain.strip().lower()
     cc = args.country_code.strip().upper()
     if cc not in COUNTRY_META:
@@ -611,6 +652,11 @@ def main() -> None:
     cap_limit = int(args.capacity * 1.10) if args.capacity > 0 else 0
     work_dir = Path(args.work_dir) / f"{domain}_p{part_id}"
     work_dir.mkdir(parents=True, exist_ok=True)
+
+    # Zero-Rework Gate #1: Canonical Ledger Freeze Check
+    if not args.ignore_ledger and _check_ledger_frozen(domain, work_dir, args.rclone_dest):
+        return
+
     start_ts = time.time()
     deadline_ts = start_ts + (args.max_minutes * 60)
 
@@ -628,16 +674,42 @@ def main() -> None:
         all_tasks = build_mudah_tasks()
         runner_fn = run_mudah_task
 
-    my_tasks = [t for i, t in enumerate(all_tasks) if i % num_parts == part_id] if is_sharded else all_tasks
-    logger.info("[%s][p%d/%d] Engine v5.0 (%s): %d/%d grid tasks | workers=%d | cap=%d",
-                domain, part_id, num_parts, args.adapter, len(my_tasks), len(all_tasks), args.workers, cap_limit)
-
+    # Zero-Rework Gate #2: Pull existing checkpoint & resume completed_slices
     checkpoint: Dict[str, Any] = {
-        "portal_domain": domain, "country_code": cc, "engine": "v5.0_json_api",
+        "portal_domain": domain, "country_code": cc, "engine": "v5.1_json_api",
         "partition_id": part_id, "num_partitions": num_parts,
         "next_shard_index": 1, "total_extracted": 0, "shards_uploaded": 0,
-        "completed_sitemaps": [], "total_sitemaps": len(all_tasks), "status": "IN_PROGRESS",
+        "completed_slices": [], "completed_sitemaps": [], "total_sitemaps": len(all_tasks), "status": "IN_PROGRESS",
     }
+    if args.rclone_dest:
+        remote_ckpt = f"{args.rclone_dest}/{ckpt_filename}"
+        local_ckpt = work_dir / ckpt_filename
+        if rclone_cmd(["copyto", remote_ckpt, str(local_ckpt)], check=False, retries=1) and local_ckpt.exists():
+            try:
+                loaded = json.loads(local_ckpt.read_text(encoding="utf-8"))
+                checkpoint.update(loaded)
+                checkpoint["engine"] = "v5.1_json_api"
+                checkpoint["total_sitemaps"] = len(all_tasks)
+                checkpoint.setdefault("completed_slices", [])
+                logger.info(
+                    "[%s][p%d/%d] Resumed checkpoint: next_shard=%d | prev_rows=%d | completed_slices=%d",
+                    domain, part_id, num_parts, checkpoint["next_shard_index"],
+                    checkpoint["total_extracted"], len(checkpoint["completed_slices"]),
+                )
+            except Exception as e:
+                logger.warning("[%s] Could not parse prior checkpoint: %s", domain, e)
+
+    done_slices: Set[str] = set(checkpoint.get("completed_slices") or [])
+    part_tasks = [t for i, t in enumerate(all_tasks) if i % num_parts == part_id] if is_sharded else all_tasks
+    my_tasks = [t for t in part_tasks if _slice_key(args.adapter, t) not in done_slices]
+    logger.info(
+        "[%s][p%d/%d] Engine v5.1 (%s): %d remaining / %d partition tasks (skipped %d done) | workers=%d | jitter=%.2fs | cap=%d",
+        domain, part_id, num_parts, args.adapter, len(my_tasks), len(part_tasks),
+        len(part_tasks) - len(my_tasks), args.workers, _REQUEST_JITTER_SEC, cap_limit,
+    )
+    if not my_tasks:
+        logger.info("[%s][p%d/%d] All grid slices already completed -> ZERO-REWORK EXIT.", domain, part_id, num_parts)
+        return
 
     ckpt_lock = threading.Lock()
     seen: Set[str] = set()
@@ -645,45 +717,72 @@ def main() -> None:
     uploader = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     upload_futures: List[concurrent.futures.Future] = []
 
-    shard_index = 1
+    shard_index = max(1, int(checkpoint.get("next_shard_index") or 1))
     db_path = work_dir / f"active_{shard_prefix}{shard_index:04d}.sqlite"
     conn = init_shard_db(db_path)
     shard_count = 0
     run_ingested = 0
+    early_gate_checked = False
     batch_buf: List[Dict[str, Any]] = []
     part_cap = max(1000, cap_limit // num_parts) if (cap_limit > 0 and is_sharded) else cap_limit
+    prev_extracted = int(checkpoint.get("total_extracted") or 0)
     stop_reason: Optional[str] = None
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as ex:
         task_iter = iter(my_tasks)
-        in_flight: Set[concurrent.futures.Future] = set()
+        in_flight: Dict[concurrent.futures.Future, str] = {}
         max_if = args.workers * 2
 
         def refill() -> None:
             while len(in_flight) < max_if and time.time() < deadline_ts and not stop_reason:
                 try:
                     t = next(task_iter)
-                    in_flight.add(ex.submit(runner_fn, domain, cc, t, seen, seen_lock))
+                    skey = _slice_key(args.adapter, t)
+                    in_flight[ex.submit(runner_fn, domain, cc, t, seen, seen_lock)] = skey
                 except StopIteration:
                     break
 
         refill()
         while in_flight:
-            done, in_flight = concurrent.futures.wait(in_flight, return_when=concurrent.futures.FIRST_COMPLETED)
+            done, _ = concurrent.futures.wait(list(in_flight.keys()), return_when=concurrent.futures.FIRST_COMPLETED)
             for fut in done:
+                skey = in_flight.pop(fut)
                 try:
                     recs = fut.result() or []
+                    with ckpt_lock:
+                        done_slices.add(skey)
+                        checkpoint["completed_slices"] = list(done_slices)
                 except Exception:
                     recs = []
                 if recs:
                     batch_buf.extend(recs)
+
+                # Zero-Rework Gate #3: 200-Row Early-Abort Accuracy & Brand-Pollution Check
+                if not early_gate_checked and args.early_abort_acc > 0 and (shard_count + len(batch_buf)) >= 200:
+                    early_gate_checked = True
+                    if batch_buf:
+                        ins = upsert_batch(conn, batch_buf, [])
+                        shard_count += ins
+                        run_ingested += ins
+                        batch_buf.clear()
+                    sc_early = compute_db_quality_scorecard(db_path, domain)
+                    logger.info(
+                        "[%s][p%d/%d] 200-row early accuracy gate: acc=%.1f%% (min=%.1f%%) | brand_poll=%d | verdict=%s",
+                        domain, part_id, num_parts, sc_early["available_field_accuracy_pct"],
+                        args.early_abort_acc, sc_early["brand_pollution_count"], sc_early["verdict"],
+                    )
+                    if sc_early["brand_pollution_count"] > 0 or sc_early["available_field_accuracy_pct"] < args.early_abort_acc:
+                        stop_reason = "EARLY_ABORT_LOW_ACCURACY"
+                        logger.warning("[%s] Early-abort triggered! Halting before wasting runner hours.", domain)
+                        break
+
                 if len(batch_buf) >= args.batch_size:
                     ins = upsert_batch(conn, batch_buf, [])
                     shard_count += ins
                     run_ingested += ins
                     batch_buf.clear()
                     elapsed = max(1.0, time.time() - start_ts)
-                    logger.info("[%s][p%d/%d] v5.0 WAL commit | shard=%d | total=%d | rate=%.1f items/sec",
+                    logger.info("[%s][p%d/%d] v5.1 WAL commit | shard=%d | run_total=%d | rate=%.1f items/sec",
                                 domain, part_id, num_parts, shard_count, run_ingested, run_ingested / elapsed)
                 if shard_count >= args.shard_size:
                     if batch_buf:
@@ -703,25 +802,32 @@ def main() -> None:
                 if args.max_items > 0 and (run_ingested + len(batch_buf)) >= args.max_items:
                     stop_reason = "MAX_ITEMS_TEST"
                     break
-                if part_cap > 0 and (run_ingested + len(batch_buf)) >= part_cap:
+                if part_cap > 0 and (prev_extracted + run_ingested + len(batch_buf)) >= part_cap:
                     stop_reason = "CAPACITY_CAP_REVIEW"
                     break
             if stop_reason or time.time() >= deadline_ts:
-                for f in in_flight:
+                for f in list(in_flight.keys()):
                     f.cancel()
                 break
             refill()
 
-    if batch_buf:
+    if batch_buf and stop_reason != "EARLY_ABORT_LOW_ACCURACY":
         ins = upsert_batch(conn, batch_buf, [])
         shard_count += ins
         run_ingested += ins
         batch_buf.clear()
 
     with ckpt_lock:
-        checkpoint["status"] = stop_reason if (stop_reason and stop_reason != "MAX_ITEMS_TEST") else "COMPLETED"
+        if stop_reason == "EARLY_ABORT_LOW_ACCURACY":
+            checkpoint["status"] = "EARLY_ABORT_LOW_ACCURACY"
+        elif stop_reason and stop_reason != "MAX_ITEMS_TEST":
+            checkpoint["status"] = stop_reason
+        elif time.time() >= deadline_ts:
+            checkpoint["status"] = "IN_PROGRESS"
+        else:
+            checkpoint["status"] = "COMPLETED"
 
-    if shard_count > 0:
+    if shard_count > 0 and stop_reason != "EARLY_ABORT_LOW_ACCURACY":
         conn.close()
         upload_futures.append(uploader.submit(
             _flush_v5_shard_bg, db_path, work_dir, domain, cc, shard_index,
@@ -737,8 +843,9 @@ def main() -> None:
     uploader.shutdown(wait=True)
 
     elapsed = max(1.0, time.time() - start_ts)
-    logger.info("[%s][p%d/%d] Finished v5.0 (%s) | status=%s | ingested=%d | avg_rate=%.1f items/sec",
-                domain, part_id, num_parts, args.adapter, checkpoint["status"], run_ingested, run_ingested / elapsed)
+    logger.info("[%s][p%d/%d] Finished v5.1 (%s) | status=%s | run_ingested=%d | slices_done=%d/%d | avg_rate=%.1f items/sec",
+                domain, part_id, num_parts, args.adapter, checkpoint["status"], run_ingested,
+                len(done_slices), len(part_tasks), run_ingested / elapsed)
 
 
 if __name__ == "__main__":

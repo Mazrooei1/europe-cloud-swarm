@@ -1,0 +1,58 @@
+name: Phase 1 — Offline Zero-HTTP Quarantine Accuracy Enricher
+
+on:
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: 'Cloud Swarm tier to enrich (portals_v4 or portals_v3)'
+        required: false
+        default: 'portals_v4'
+
+jobs:
+  enrich_borderline_quarantine:
+    name: Enrich ${{ matrix.domain }} (${{ matrix.cc }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        include:
+          - { domain: bienici.com, cc: FR }
+          - { domain: chotot.com, cc: VN }
+          - { domain: bolha.com, cc: SI }
+          - { domain: olx.pl, cc: PL }
+          - { domain: olx.ua, cc: UA }
+          - { domain: olx.ro, cc: RO }
+          - { domain: olx.kz, cc: KZ }
+          - { domain: olx.uz, cc: UZ }
+          - { domain: rumah123.com, cc: ID }
+          - { domain: privateproperty.co.za, cc: ZA }
+
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies & rclone
+        run: |
+          pip install -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Run Zero-HTTP Offline Enricher
+        run: |
+          python3 enrich_quarantine_shards.py \
+            --domain "${{ matrix.domain }}" \
+            --country-code "${{ matrix.cc }}" \
+            --tier "${{ github.event.inputs.tier || 'portals_v4' }}"
