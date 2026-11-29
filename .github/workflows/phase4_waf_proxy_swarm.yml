@@ -33,36 +33,38 @@ jobs:
       max-parallel: 30
       matrix:
         include:
-          - { domain: leboncoin.fr, cc: FR, capacity: 3200000 }
-          - { domain: olx.com.br, cc: BR, capacity: 2600000 }
-          - { domain: kleinanzeigen.de, cc: DE, capacity: 2500000 }
-          - { domain: sahibinden.com, cc: TR, capacity: 2200000 }
-          - { domain: zillow.com, cc: US, capacity: 2100000 }
-          - { domain: marktplaats.nl, cc: NL, capacity: 1900000 }
-          - { domain: realtor.com, cc: US, capacity: 1800000 }
-          - { domain: milanuncios.com, cc: ES, capacity: 1800000 }
-          - { domain: idealista.com, cc: ES, capacity: 1600000 }
-          - { domain: zapimoveis.com.br, cc: BR, capacity: 1400000 }
-          - { domain: vivareal.com.br, cc: BR, capacity: 1200000 }
-          - { domain: subito.it, cc: IT, capacity: 1200000 }
-          - { domain: immobiliare.it, cc: IT, capacity: 1100000 }
-          - { domain: seloger.com, cc: FR, capacity: 950000 }
-          - { domain: immobilienscout24.de, cc: DE, capacity: 900000 }
-          - { domain: idealista.it, cc: IT, capacity: 850000 }
-          - { domain: fotocasa.es, cc: ES, capacity: 750000 }
-          - { domain: casa.it, cc: IT, capacity: 650000 }
-          - { domain: rightmove.co.uk, cc: GB, capacity: 650000 }
-          - { domain: zoopla.co.uk, cc: GB, capacity: 550000 }
-          - { domain: idealista.pt, cc: PT, capacity: 500000 }
-          - { domain: pisos.com, cc: ES, capacity: 480000 }
-          - { domain: immoweb.be, cc: BE, capacity: 450000 }
-          - { domain: funda.nl, cc: NL, capacity: 420000 }
-          - { domain: logic-immo.com, cc: FR, capacity: 400000 }
-          - { domain: pap.fr, cc: FR, capacity: 350000 }
-          - { domain: willhaben.at, cc: AT, capacity: 350000 }
-          - { domain: hemnet.se, cc: SE, capacity: 300000 }
-          - { domain: propertyfinder.ae, cc: AE, capacity: 250000 }
-          - { domain: bayut.com, cc: AE, capacity: 250000 }
+          # Wave 4A Ultra-Low-Bandwidth JSON API Adapters (~2 KB/listing = 150x less proxy traffic)
+          - { domain: leboncoin.fr, cc: FR, capacity: 3200000, adapter: leboncoin }
+          - { domain: olx.com.br, cc: BR, capacity: 2600000, adapter: olx_br }
+          - { domain: marktplaats.nl, cc: NL, capacity: 1900000, adapter: marktplaats }
+          - { domain: subito.it, cc: IT, capacity: 1200000, adapter: subito }
+          - { domain: immobiliare.it, cc: IT, capacity: 1100000, adapter: immobiliare }
+          - { domain: seloger.com, cc: FR, capacity: 950000, adapter: seloger }
+          # Remaining Phase 4 WAF-Blocked Portals (v4.5 TLS-impersonated + HTTP_PROXY)
+          - { domain: kleinanzeigen.de, cc: DE, capacity: 2500000, adapter: v4 }
+          - { domain: sahibinden.com, cc: TR, capacity: 2200000, adapter: v4 }
+          - { domain: zillow.com, cc: US, capacity: 2100000, adapter: v4 }
+          - { domain: realtor.com, cc: US, capacity: 1800000, adapter: v4 }
+          - { domain: milanuncios.com, cc: ES, capacity: 1800000, adapter: v4 }
+          - { domain: idealista.com, cc: ES, capacity: 1600000, adapter: v4 }
+          - { domain: zapimoveis.com.br, cc: BR, capacity: 1400000, adapter: v4 }
+          - { domain: vivareal.com.br, cc: BR, capacity: 1200000, adapter: v4 }
+          - { domain: immobilienscout24.de, cc: DE, capacity: 900000, adapter: v4 }
+          - { domain: idealista.it, cc: IT, capacity: 850000, adapter: v4 }
+          - { domain: fotocasa.es, cc: ES, capacity: 750000, adapter: v4 }
+          - { domain: casa.it, cc: IT, capacity: 650000, adapter: v4 }
+          - { domain: rightmove.co.uk, cc: GB, capacity: 650000, adapter: v4 }
+          - { domain: zoopla.co.uk, cc: GB, capacity: 550000, adapter: v4 }
+          - { domain: idealista.pt, cc: PT, capacity: 500000, adapter: v4 }
+          - { domain: pisos.com, cc: ES, capacity: 480000, adapter: v4 }
+          - { domain: immoweb.be, cc: BE, capacity: 450000, adapter: v4 }
+          - { domain: funda.nl, cc: NL, capacity: 420000, adapter: v4 }
+          - { domain: logic-immo.com, cc: FR, capacity: 400000, adapter: v4 }
+          - { domain: pap.fr, cc: FR, capacity: 350000, adapter: v4 }
+          - { domain: willhaben.at, cc: AT, capacity: 350000, adapter: v4 }
+          - { domain: hemnet.se, cc: SE, capacity: 300000, adapter: v4 }
+          - { domain: propertyfinder.ae, cc: AE, capacity: 250000, adapter: v4 }
+          - { domain: bayut.com, cc: AE, capacity: 250000, adapter: v4 }
 
     steps:
       - name: Checkout Cloud Swarm Repository
@@ -93,12 +95,28 @@ jobs:
           else
             echo "[Phase 4] Running direct TLS-impersonated probe/extract (add HTTP_PROXY GitHub Secret for strict DataDome/PX portals)."
           fi
-          python3 universal_cloud_worker_v4.py \
-            --domain "${{ matrix.domain }}" \
-            --country-code "${{ matrix.cc }}" \
-            --capacity "${{ matrix.capacity }}" \
-            --workers "$WRK" \
-            --shard-size "$SHARD_SZ" \
-            --batch-size 10000 \
-            --max-minutes "$MAX_M" \
-            --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals_v4/${{ matrix.domain }}"
+          ADAPTER="${{ matrix.adapter }}"
+          if [ "$ADAPTER" != "v4" ]; then
+            echo "[Phase 4] Using ultra-low-bandwidth JSON API adapter: $ADAPTER (~2 KB/listing)"
+            python3 universal_api_worker_v5.py \
+              --adapter "$ADAPTER" \
+              --domain "${{ matrix.domain }}" \
+              --country-code "${{ matrix.cc }}" \
+              --capacity "${{ matrix.capacity }}" \
+              --workers 4 \
+              --jitter 0.35 \
+              --shard-size "$SHARD_SZ" \
+              --batch-size 10000 \
+              --max-minutes "$MAX_M" \
+              --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals_v4/${{ matrix.domain }}"
+          else
+            python3 universal_cloud_worker_v4.py \
+              --domain "${{ matrix.domain }}" \
+              --country-code "${{ matrix.cc }}" \
+              --capacity "${{ matrix.capacity }}" \
+              --workers "$WRK" \
+              --shard-size "$SHARD_SZ" \
+              --batch-size 10000 \
+              --max-minutes "$MAX_M" \
+              --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals_v4/${{ matrix.domain }}"
+          fi

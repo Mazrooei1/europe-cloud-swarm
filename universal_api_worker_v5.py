@@ -60,7 +60,9 @@ _tls = threading.local()
 def get_api_session() -> cffi_requests.Session:
     sess = getattr(_tls, "sess", None)
     if sess is None:
-        sess = cffi_requests.Session(impersonate="chrome124")
+        proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("HTTP_PROXY") or ""
+        proxies = {"http": proxy, "https": proxy} if proxy.strip() else None
+        sess = cffi_requests.Session(impersonate="chrome124", proxies=proxies)
         _tls.sess = sess
     return sess
 
@@ -75,6 +77,28 @@ def api_get_json(url: str, headers: Optional[Dict[str, str]] = None, timeout: in
     for attempt in range(retries + 1):
         try:
             r = sess.get(url, headers=headers, timeout=timeout)
+            if r.status_code == 200:
+                return r.json()
+            if r.status_code in (403, 429, 500, 502, 503, 504) and attempt < retries:
+                backoff = (4.0 if r.status_code in (403, 429) else 2.0) * (attempt + 1)
+                time.sleep(backoff + random.uniform(0.2, 1.0))
+                continue
+            return None
+        except Exception:
+            if attempt < retries:
+                time.sleep(1.0 * (attempt + 1))
+            else:
+                return None
+    return None
+
+
+def api_post_json(url: str, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None, timeout: int = 14, retries: int = 2) -> Optional[Dict[str, Any]]:
+    sess = get_api_session()
+    if _REQUEST_JITTER_SEC > 0:
+        time.sleep(random.uniform(_REQUEST_JITTER_SEC * 0.5, _REQUEST_JITTER_SEC * 1.5))
+    for attempt in range(retries + 1):
+        try:
+            r = sess.post(url, json=payload, headers=headers, timeout=timeout)
             if r.status_code == 200:
                 return r.json()
             if r.status_code in (403, 429, 500, 502, 503, 504) and attempt < retries:
@@ -532,6 +556,351 @@ def run_mudah_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], s
     return out
 
 
+# ==================== PHASE 4 WAVE 4A JSON API ADAPTERS (~2 KB/listing) ==================== #
+
+def build_leboncoin_tasks() -> List[Dict[str, Any]]:
+    # Categories: 9=Ventes immo, 10=Locations, 11=Colocations, 12=Vacances, 13=Bureaux/Commerces
+    tasks = []
+    for cat in ("9", "10", "11", "12", "13"):
+        for reg in range(1, 23):
+            tasks.append({"cat": cat, "reg": str(reg)})
+    return tasks
+
+
+def run_leboncoin_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    headers = {
+        "api_key": "ba0c2dad52b3ec",
+        "Origin": "https://www.leboncoin.fr",
+        "Referer": "https://www.leboncoin.fr/",
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    purpose = "rent" if task["cat"] in ("10", "11", "12") else "sale"
+    for offset in range(0, 3500, 100):
+        payload = {
+            "limit": 100,
+            "offset": offset,
+            "filters": {
+                "category": {"id": task["cat"]},
+                "location": {"regions": [task["reg"]]},
+            },
+            "sort_by": "time",
+            "sort_order": "desc",
+        }
+        data = api_post_json("https://api.leboncoin.fr/finder/search", payload, headers=headers)
+        ads = (data or {}).get("ads") or []
+        if not ads:
+            break
+        for ad in ads:
+            lid = str(ad.get("list_id") or "")
+            if not lid:
+                continue
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            loc = ad.get("location") or {}
+            prices = ad.get("price") or []
+            price_val = float(prices[0]) if prices and isinstance(prices[0], (int, float)) else None
+            attrs = {a.get("key"): a.get("value") for a in (ad.get("attributes") or []) if isinstance(a, dict)}
+            beds = int(attrs["rooms"]) if str(attrs.get("rooms", "")).isdigit() else None
+            area = float(attrs["square"]) if str(attrs.get("square", "")).replace(".", "", 1).isdigit() else None
+            imgs = (ad.get("images") or {}).get("urls") or []
+            owner = ad.get("owner") or {}
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=ad.get("url") or f"https://www.leboncoin.fr/ad/ventes_immobilieres/{lid}",
+                title=ad.get("subject") or "",
+                category="commercial" if task["cat"] == "13" else "residential",
+                sub_type=str(attrs.get("real_estate_type") or ad.get("category_name") or ""),
+                purpose=purpose, price_local=price_val, currency="EUR",
+                bedrooms=beds, area_sqm=area,
+                city=str(loc.get("city") or ""), state=str(loc.get("region_name") or ""),
+                postal=str(loc.get("zipcode") or ""),
+                lat=loc.get("lat"), lon=loc.get("lng"),
+                photos_count=len(imgs), photos_urls=imgs,
+                brokerage_name=str(owner.get("name") or "") if owner.get("type") == "pro" else "",
+                agent_name=str(owner.get("name") or "") if owner.get("type") != "pro" else "",
+                description=str(ad.get("body") or ""),
+                date_posted=str(ad.get("first_publication_date") or ""),
+            ))
+        if len(ads) < 100:
+            break
+    return out
+
+
+def build_subito_tasks() -> List[Dict[str, Any]]:
+    # Categories: 7=Appartamenti, 29=Case/Ville, 30=Terreni, 31=Uffici/Locali, 32=Garage
+    tasks = []
+    for cat in ("7", "29", "30", "31", "32"):
+        for reg in range(1, 21):
+            for typ in ("s", "u"):  # s=sale, u=rent
+                tasks.append({"cat": cat, "reg": str(reg), "typ": typ})
+    return tasks
+
+
+def run_subito_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    headers = {"Accept": "application/json", "Origin": "https://www.subito.it", "Referer": "https://www.subito.it/"}
+    purpose = "rent" if task["typ"] == "u" else "sale"
+    for start in range(0, 2000, 50):
+        url = f"https://hades.subito.it/v1/search/items?c={task['cat']}&r={task['reg']}&t={task['typ']}&lim=50&start={start}&sort=datedesc"
+        data = api_get_json(url, headers=headers)
+        ads = (data or {}).get("ads") or []
+        if not ads:
+            break
+        for ad in ads:
+            lid = str(ad.get("urn") or "").split(":")[-1]
+            if not lid:
+                continue
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            feats = {f.get("uri"): (f.get("values") or [{}])[0].get("value") for f in (ad.get("features") or []) if isinstance(f, dict)}
+            price_raw = re.sub(r"[^\d.]", "", str(feats.get("/price") or ""))
+            price_val = float(price_raw) if price_raw else None
+            area_raw = re.sub(r"[^\d.]", "", str(feats.get("/size") or ""))
+            area = float(area_raw) if area_raw else None
+            beds_raw = re.sub(r"[^\d]", "", str(feats.get("/room") or ""))
+            beds = int(beds_raw) if beds_raw else None
+            geo = ad.get("geo") or {}
+            city = (geo.get("town") or {}).get("value") or (geo.get("city") or {}).get("value") or ""
+            state = (geo.get("region") or {}).get("value") or ""
+            imgs = [i.get("scale", [{}])[0].get("uri", "") for i in (ad.get("images") or []) if isinstance(i, dict)]
+            imgs = [u for u in imgs if u]
+            adv = ad.get("advertiser") or {}
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=(ad.get("urls") or {}).get("default") or f"https://www.subito.it/vi/{lid}.htm",
+                title=ad.get("subject") or "",
+                category="land" if task["cat"] == "30" else ("commercial" if task["cat"] == "31" else "residential"),
+                purpose=purpose, price_local=price_val, currency="EUR",
+                bedrooms=beds, area_sqm=area, city=city, state=state,
+                photos_count=len(imgs), photos_urls=imgs,
+                brokerage_name=adv.get("name") or "" if adv.get("company") else "",
+                agent_name=adv.get("name") or "" if not adv.get("company") else "",
+                description=str(ad.get("body") or ""),
+                date_posted=str((ad.get("dates") or {}).get("display") or ""),
+            ))
+        if len(ads) < 50:
+            break
+    return out
+
+
+def build_immobiliare_tasks() -> List[Dict[str, Any]]:
+    # 20 Italian regions (idRegione 1..20) x sale/rent
+    tasks = []
+    for reg in range(1, 21):
+        for c_id in (1, 2):  # 1=vendita, 2=affitto
+            tasks.append({"reg": reg, "c_id": c_id})
+    return tasks
+
+
+def run_immobiliare_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    headers = {"Accept": "application/json", "Referer": "https://www.immobiliare.it/"}
+    purpose = "rent" if task["c_id"] == 2 else "sale"
+    for pag in range(1, 81):
+        url = f"https://www.immobiliare.it/api-next/search-list/real-estates/?idContratto={task['c_id']}&idCategoria=1&idRegione={task['reg']}&pag={pag}&vrt=0"
+        data = api_get_json(url, headers=headers)
+        results = (data or {}).get("results") or []
+        if not results:
+            break
+        for item in results:
+            re_obj = item.get("realEstate") or item
+            lid = str(re_obj.get("id") or "")
+            if not lid:
+                continue
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            props = (re_obj.get("properties") or [{}])[0]
+            price_val = (re_obj.get("price") or {}).get("value")
+            loc = props.get("location") or {}
+            area_raw = re.sub(r"[^\d.]", "", str(props.get("surface") or ""))
+            beds_raw = re.sub(r"[^\d]", "", str(props.get("bedRoomsNumber") or props.get("rooms") or ""))
+            imgs = [((m.get("urls") or {}).get("large") or "") for m in ((props.get("multimedia") or {}).get("photos") or []) if isinstance(m, dict)]
+            imgs = [u for u in imgs if u]
+            agency = (re_obj.get("advertiser") or {}).get("agency") or {}
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=(item.get("seo") or {}).get("url") or f"https://www.immobiliare.it/annunci/{lid}/",
+                title=re_obj.get("title") or "",
+                category="residential", sub_type=str((props.get("typology") or {}).get("name") or ""),
+                purpose=purpose, price_local=float(price_val) if isinstance(price_val, (int, float)) else None, currency="EUR",
+                bedrooms=int(beds_raw) if beds_raw else None,
+                area_sqm=float(area_raw) if area_raw else None,
+                city=str(loc.get("city") or ""), state=str(loc.get("region") or ""),
+                neighborhood=str(loc.get("macrozone") or ""),
+                lat=loc.get("latitude"), lon=loc.get("longitude"),
+                photos_count=len(imgs), photos_urls=imgs,
+                brokerage_name=str(agency.get("displayName") or ""),
+                description=str(props.get("description") or ""),
+            ))
+        if len(results) < 20:
+            break
+    return out
+
+
+def build_marktplaats_tasks() -> List[Dict[str, Any]]:
+    # Real estate L1/L2 categories on Marktplaats.nl
+    tasks = []
+    for cat in (1032, 1033, 1034, 1035, 1036, 1037, 1038, 1039):
+        for sort_by in ("SORT_INDEX", "PRICE"):
+            tasks.append({"cat": cat, "sort": sort_by})
+    return tasks
+
+
+def run_marktplaats_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    headers = {"Accept": "application/json", "Referer": "https://www.marktplaats.nl/"}
+    purpose = "rent" if task["cat"] in (1033, 1034) else "sale"
+    for offset in range(0, 3000, 100):
+        url = f"https://www.marktplaats.nl/lrp/api/search?l1CategoryId=1032&l2CategoryId={task['cat']}&limit=100&offset={offset}&sortBy={task['sort']}&sortOrder=DECREASING"
+        data = api_get_json(url, headers=headers)
+        listings = (data or {}).get("listings") or []
+        if not listings:
+            break
+        for it in listings:
+            lid = str(it.get("itemId") or "")
+            if not lid:
+                continue
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            pinfo = it.get("priceInfo") or {}
+            cents = pinfo.get("priceCents")
+            price_val = round(cents / 100.0, 2) if isinstance(cents, (int, float)) and cents > 0 else None
+            loc = it.get("location") or {}
+            seller = it.get("sellerInformation") or {}
+            imgs = it.get("imageUrls") or []
+            vip = it.get("vipUrl") or f"/v/huizen-en-kamers/{lid}"
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.marktplaats.nl{vip}" if vip.startswith("/") else vip,
+                title=it.get("title") or "",
+                category="residential", purpose=purpose,
+                price_local=price_val, currency="EUR",
+                city=str(loc.get("cityName") or ""),
+                lat=loc.get("latitude"), lon=loc.get("longitude"),
+                photos_count=len(imgs), photos_urls=imgs,
+                agent_name=str(seller.get("sellerName") or ""),
+                description=str(it.get("description") or ""),
+                date_posted=str(it.get("date") or ""),
+            ))
+        if len(listings) < 100:
+            break
+    return out
+
+
+def build_olx_br_tasks() -> List[Dict[str, Any]]:
+    states = ["sp", "rj", "mg", "ba", "pr", "rs", "pe", "ce", "pa", "sc", "ma", "go", "am", "es", "pb", "rn", "mt", "al", "pi", "df", "ms", "se", "ro", "to", "ac", "ap", "rr"]
+    tasks = []
+    for st in states:
+        for purpose in ("venda", "aluguel"):
+            tasks.append({"st": st, "purpose": purpose})
+    return tasks
+
+
+def run_olx_br_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    purpose = "rent" if task["purpose"] == "aluguel" else "sale"
+    for page in range(1, 101):
+        url = f"https://www.olx.com.br/imoveis/{task['purpose']}/estado-{task['st']}?o={page}"
+        if _REQUEST_JITTER_SEC > 0:
+            time.sleep(random.uniform(_REQUEST_JITTER_SEC * 0.5, _REQUEST_JITTER_SEC * 1.5))
+        try:
+            r = sess.get(url, timeout=14)
+            if r.status_code != 200:
+                break
+            m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', r.text, re.S)
+            if not m:
+                break
+            nd = json.loads(m.group(1))
+            ads = (nd.get("props") or {}).get("pageProps", {}).get("ads") or []
+            if not ads:
+                break
+            for ad in ads:
+                lid = str(ad.get("listId") or "")
+                if not lid:
+                    continue
+                with seen_lock:
+                    if lid in seen:
+                        continue
+                    seen.add(lid)
+                p_raw = re.sub(r"[^\d]", "", str(ad.get("price") or ""))
+                price_val = float(p_raw) if p_raw else None
+                imgs = [i.get("original") or i.get("thumbnail") or "" for i in (ad.get("images") or []) if isinstance(i, dict)]
+                imgs = [u for u in imgs if u]
+                out.append(_make_record(
+                    domain=domain, cc=cc, listing_id=lid,
+                    url=ad.get("url") or url,
+                    title=ad.get("title") or ad.get("subject") or "",
+                    category="residential", purpose=purpose,
+                    price_local=price_val, currency="BRL",
+                    city=str(ad.get("location") or ""), state=task["st"].upper(),
+                    photos_count=len(imgs), photos_urls=imgs,
+                    date_posted=str(ad.get("date") or ""),
+                ))
+            if len(ads) < 25:
+                break
+        except Exception:
+            break
+    return out
+
+
+def build_seloger_tasks() -> List[Dict[str, Any]]:
+    tasks = []
+    for dept in range(1, 96):
+        for tx in (1, 2):  # 1=rent, 2=sale
+            tasks.append({"dept": f"{dept:02d}", "tx": tx})
+    return tasks
+
+
+def run_seloger_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    headers = {"Accept": "application/json", "Origin": "https://www.seloger.com", "Referer": "https://www.seloger.com/"}
+    purpose = "rent" if task["tx"] == 1 else "sale"
+    for page in range(1, 51):
+        url = f"https://www.seloger.com/list/api/externaldata?projects={task['tx']}&places=[%7B%22divisions%22:[{int(task['dept'])}]%7D]&LISTING-LISTpg={page}"
+        data = api_get_json(url, headers=headers)
+        cards = (data or {}).get("cards", {}).get("list") or (data or {}).get("items") or []
+        if not cards:
+            break
+        for c in cards:
+            lid = str(c.get("id") or c.get("listingId") or "")
+            if not lid:
+                continue
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            price_val = (c.get("pricing") or {}).get("rawPrice") or c.get("price")
+            imgs = c.get("photos") or []
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=c.get("classifiedURL") or f"https://www.seloger.com/annonces/{lid}.htm",
+                title=c.get("title") or c.get("estateType") or "",
+                category="residential", sub_type=str(c.get("estateType") or ""),
+                purpose=purpose, price_local=float(price_val) if isinstance(price_val, (int, float)) else None, currency="EUR",
+                bedrooms=c.get("bedrooms") if isinstance(c.get("bedrooms"), int) else None,
+                area_sqm=float(c["livingArea"]) if isinstance(c.get("livingArea"), (int, float)) else None,
+                city=str(c.get("cityLabel") or ""), postal=str(c.get("zipCode") or ""),
+                lat=(c.get("coordinates") or {}).get("latitude"), lon=(c.get("coordinates") or {}).get("longitude"),
+                photos_count=len(imgs), photos_urls=[u for u in imgs if isinstance(u, str)],
+                brokerage_name=str((c.get("contact") or {}).get("agencyName") or ""),
+                description=str(c.get("description") or ""),
+            ))
+        if len(cards) < 20:
+            break
+    return out
+
+
 def _flush_v5_shard_bg(
     db_path: Path, work_dir: Path, domain: str, cc: str, shard_index: int,
     shard_prefix: str, rclone_dest: str, ckpt_filename: str, totals_filename: str,
@@ -617,7 +986,10 @@ def _check_ledger_frozen(domain: str, work_dir: Path, rclone_dest: str) -> bool:
 def main() -> None:
     global _REQUEST_JITTER_SEC
     parser = argparse.ArgumentParser(description="Engine v5.1 Zero-Rework JSON Search/Pagination API Worker")
-    parser.add_argument("--adapter", required=True, choices=["bienici", "olx_v1", "chotot", "mudah"])
+    parser.add_argument(
+        "--adapter", required=True,
+        choices=["bienici", "olx_v1", "chotot", "mudah", "leboncoin", "subito", "immobiliare", "marktplaats", "olx_br", "seloger"],
+    )
     parser.add_argument("--domain", required=True)
     parser.add_argument("--country-code", required=True)
     parser.add_argument("--capacity", type=int, default=500000)
@@ -670,6 +1042,24 @@ def main() -> None:
     elif args.adapter == "chotot":
         all_tasks = build_chotot_tasks()
         runner_fn = run_chotot_task
+    elif args.adapter == "leboncoin":
+        all_tasks = build_leboncoin_tasks()
+        runner_fn = run_leboncoin_task
+    elif args.adapter == "subito":
+        all_tasks = build_subito_tasks()
+        runner_fn = run_subito_task
+    elif args.adapter == "immobiliare":
+        all_tasks = build_immobiliare_tasks()
+        runner_fn = run_immobiliare_task
+    elif args.adapter == "marktplaats":
+        all_tasks = build_marktplaats_tasks()
+        runner_fn = run_marktplaats_task
+    elif args.adapter == "olx_br":
+        all_tasks = build_olx_br_tasks()
+        runner_fn = run_olx_br_task
+    elif args.adapter == "seloger":
+        all_tasks = build_seloger_tasks()
+        runner_fn = run_seloger_task
     else:
         all_tasks = build_mudah_tasks()
         runner_fn = run_mudah_task
