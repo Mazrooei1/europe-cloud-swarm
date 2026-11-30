@@ -1,7 +1,7 @@
 {
   "description": "Engine v4.0 Turbo High-Accuracy Global Swarm (All Remaining Open-Sitemap Portals, Strict Run-Number Rotation)",
-  "total_portals": 148,
-  "batch_count": 9,
+  "total_portals": 199,
+  "batch_count": 10,
   "batches": {
     "v4_batch_1": [
       {
@@ -758,6 +758,263 @@
       {
         "domain": "pbazaar.com",
         "cc": "BD",
+        "capacity": 100000
+      }
+    ],
+    "v4_batch_10_open_html_ssr_sitemaps": [
+      {
+        "domain": "anjuke.com",
+        "cc": "CN",
+        "capacity": 2200000
+      },
+      {
+        "domain": "suumo.jp",
+        "cc": "JP",
+        "capacity": 1900000
+      },
+      {
+        "domain": "divar.ir",
+        "cc": "IR",
+        "capacity": 1800000
+      },
+      {
+        "domain": "cian.ru",
+        "cc": "RU",
+        "capacity": 1400000
+      },
+      {
+        "domain": "fotocasa.es",
+        "cc": "ES",
+        "capacity": 650000
+      },
+      {
+        "domain": "property24.com",
+        "cc": "ZA",
+        "capacity": 420000
+      },
+      {
+        "domain": "segundamano.mx",
+        "cc": "MX",
+        "capacity": 380000
+      },
+      {
+        "domain": "portalinmobiliario.com",
+        "cc": "CL",
+        "capacity": 280000
+      },
+      {
+        "domain": "zolo.ca",
+        "cc": "CA",
+        "capacity": 220000
+      },
+      {
+        "domain": "donedeal.ie",
+        "cc": "IE",
+        "capacity": 120000
+      },
+      {
+        "domain": "emlakjet.com",
+        "cc": "TR",
+        "capacity": 100000
+      },
+      {
+        "domain": "franksalt.com.mt",
+        "cc": "MT",
+        "capacity": 100000
+      },
+      {
+        "domain": "crozilla.com",
+        "cc": "HR",
+        "capacity": 100000
+      },
+      {
+        "domain": "spitogatos.com.cy",
+        "cc": "CY",
+        "capacity": 100000
+      },
+      {
+        "domain": "ouedkniss.com",
+        "cc": "DZ",
+        "capacity": 100000
+      },
+      {
+        "domain": "aruodas.lt",
+        "cc": "LT",
+        "capacity": 100000
+      },
+      {
+        "domain": "land.naver.com",
+        "cc": "KR",
+        "capacity": 100000
+      },
+      {
+        "domain": "graana.com",
+        "cc": "PK",
+        "capacity": 100000
+      },
+      {
+        "domain": "ultracasas.com",
+        "cc": "BO",
+        "capacity": 100000
+      },
+      {
+        "domain": "centanet.com",
+        "cc": "HK",
+        "capacity": 100000
+      },
+      {
+        "domain": "mercadolibre.com.ar",
+        "cc": "AR",
+        "capacity": 100000
+      },
+      {
+        "domain": "sinyi.com.tw",
+        "cc": "TW",
+        "capacity": 100000
+      },
+      {
+        "domain": "fasteignir.visir.is",
+        "cc": "IS",
+        "capacity": 100000
+      },
+      {
+        "domain": "olx.com.gt",
+        "cc": "GT",
+        "capacity": 100000
+      },
+      {
+        "domain": "property24.co.zm",
+        "cc": "ZM",
+        "capacity": 100000
+      },
+      {
+        "domain": "property24.co.ke",
+        "cc": "KE",
+        "capacity": 100000
+      },
+      {
+        "domain": "spitogatos.gr",
+        "cc": "GR",
+        "capacity": 100000
+      },
+      {
+        "domain": "boligportal.dk",
+        "cc": "DK",
+        "capacity": 100000
+      },
+      {
+        "domain": "bazos.sk",
+        "cc": "SK",
+        "capacity": 100000
+      },
+      {
+        "domain": "mercadolibre.com.pe",
+        "cc": "PE",
+        "capacity": 100000
+      },
+      {
+        "domain": "alo.bg",
+        "cc": "BG",
+        "capacity": 100000
+      },
+      {
+        "domain": "mercadolibre.com.do",
+        "cc": "DO",
+        "capacity": 100000
+      },
+      {
+        "domain": "basobaas.com",
+        "cc": "NP",
+        "capacity": 100000
+      },
+      {
+        "domain": "zigbang.com",
+        "cc": "KR",
+        "capacity": 100000
+      },
+      {
+        "domain": "bproperty.com",
+        "cc": "BD",
+        "capacity": 100000
+      },
+      {
+        "domain": "dubizzle.com.lb",
+        "cc": "LB",
+        "capacity": 100000
+      },
+      {
+        "domain": "maltapark.com",
+        "cc": "MT",
+        "capacity": 100000
+      },
+      {
+        "domain": "bazos.cz",
+        "cc": "CZ",
+        "capacity": 100000
+      },
+      {
+        "domain": "kv.ee",
+        "cc": "EE",
+        "capacity": 100000
+      },
+      {
+        "domain": "dabangapp.com",
+        "cc": "KR",
+        "capacity": 100000
+      },
+      {
+        "domain": "metrocuadrado.com",
+        "cc": "CO",
+        "capacity": 100000
+      },
+      {
+        "domain": "bland.is",
+        "cc": "IS",
+        "capacity": 100000
+      },
+      {
+        "domain": "dotproperty.com.ph",
+        "cc": "PH",
+        "capacity": 100000
+      },
+      {
+        "domain": "mercadolibre.com.ve",
+        "cc": "VE",
+        "capacity": 100000
+      },
+      {
+        "domain": "kupujemprodajem.com",
+        "cc": "RS",
+        "capacity": 100000
+      },
+      {
+        "domain": "olx.co.mz",
+        "cc": "MZ",
+        "capacity": 100000
+      },
+      {
+        "domain": "mercadolibre.com.co",
+        "cc": "CO",
+        "capacity": 100000
+      },
+      {
+        "domain": "mercadolibre.com.uy",
+        "cc": "UY",
+        "capacity": 100000
+      },
+      {
+        "domain": "arcoreal.lv",
+        "cc": "LV",
+        "capacity": 100000
+      },
+      {
+        "domain": "mercadolibre.com.ec",
+        "cc": "EC",
+        "capacity": 100000
+      },
+      {
+        "domain": "jiji.rw",
+        "cc": "RW",
         "capacity": 100000
       }
     ]
