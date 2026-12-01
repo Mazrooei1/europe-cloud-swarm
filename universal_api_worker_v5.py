@@ -747,11 +747,17 @@ def run_immobiliare_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[s
 
 
 def build_marktplaats_tasks() -> List[Dict[str, Any]]:
-    # Real estate L1/L2 categories on Marktplaats.nl
+    # Real estate L1/L2 categories on Marktplaats.nl sliced by Dutch postcode prefixes + price bands
     tasks = []
+    postcodes = [
+        "1011AA", "1500AA", "2011AA", "2511AA", "3011AA", "3511AA", "3811AA",
+        "4000AA", "4811AA", "5011AA", "5611AA", "6000AA", "6511AA", "6811AA",
+        "7311AA", "7511AA", "8011AA", "8911AA", "9400AA", "9711AA",
+    ]
     for cat in (1032, 1033, 1034, 1035, 1036, 1037, 1038, 1039):
-        for sort_by in ("SORT_INDEX", "PRICE"):
-            tasks.append({"cat": cat, "sort": sort_by})
+        for pc in postcodes:
+            for sort_by in ("SORT_INDEX", "PRICE"):
+                tasks.append({"cat": cat, "pc": pc, "sort": sort_by})
     return tasks
 
 
@@ -759,8 +765,9 @@ def run_marktplaats_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[s
     out: List[Dict[str, Any]] = []
     headers = {"Accept": "application/json", "Referer": "https://www.marktplaats.nl/"}
     purpose = "rent" if task["cat"] in (1033, 1034) else "sale"
+    pc_q = f"&postcode={task['pc']}&distanceMeters=25000" if task.get("pc") else ""
     for offset in range(0, 3000, 100):
-        url = f"https://www.marktplaats.nl/lrp/api/search?l1CategoryId=1032&l2CategoryId={task['cat']}&limit=100&offset={offset}&sortBy={task['sort']}&sortOrder=DECREASING"
+        url = f"https://www.marktplaats.nl/lrp/api/search?l1CategoryId=1032&l2CategoryId={task['cat']}&limit=100&offset={offset}&sortBy={task['sort']}&sortOrder=DECREASING{pc_q}"
         data = api_get_json(url, headers=headers)
         listings = (data or {}).get("listings") or []
         if not listings:
@@ -917,7 +924,7 @@ _OLX_IN_STATES = [
     "2001153", "2001154", "2001155", "2001156", "2001157", "2001158", "2001159", "2001160",
     "2001161", "2001162", "2001163", "2001164", "2001165", "2001166", "2001167", "2001168",
     "2001169", "2001170", "2001171", "2001172", "2001173", "2001174", "2001175", "2001176",
-    "2001177", "2001178",
+    "2001177", "2001178", "2007599",
 ]
 _OLX_IN_CATS = [
     ("1725", "Residential", "Sale"),
@@ -1005,7 +1012,7 @@ def run_olx_in_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], 
                 photos_count=len(imgs), photos_urls=imgs,
                 brokerage_name=str(it.get("user_name") or ""),
                 description=str(it.get("description") or ""),
-                created_at=str(it.get("created_at") or ""),
+                date_posted=str(it.get("created_at") or ""),
             ))
         if len(items) < 40:
             break
@@ -1014,12 +1021,12 @@ def run_olx_in_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], 
 
 # ==================== ADAPTER 12: DIVAR IRAN (1.8M, zero-proxy JSON) ==================== #
 _DIVAR_CATS = [
-    ("buy-residential", "Residential", "Sale"),
-    ("rent-residential", "Residential", "Rent"),
-    ("buy-commercial-property", "Commercial", "Sale"),
-    ("rent-commercial-property", "Commercial", "Rent"),
-    ("rent-temporary", "Residential", "Rent"),
-    ("presell", "Residential", "Sale"),
+    ("residential-sell", "Residential", "Sale"),
+    ("residential-rent", "Residential", "Rent"),
+    ("commercial-sell", "Commercial", "Sale"),
+    ("commercial-rent", "Commercial", "Rent"),
+    ("temporary-rent", "Residential", "Rent"),
+    ("real-estate", "Residential", "Sale"),
 ]
 
 
@@ -1140,7 +1147,7 @@ def build_haraj_tasks() -> List[Dict[str, Any]]:
 def run_haraj_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     headers = {"Accept": "application/json", "Content-Type": "application/json", "Origin": "https://haraj.com.sa", "Referer": "https://haraj.com.sa/"}
-    for page in range(1, 51):
+    for page in range(1, 151):
         variables: Dict[str, Any] = {"tag": task["tag"], "page": page}
         if task["city"]:
             variables["city"] = task["city"]

@@ -41,15 +41,12 @@ jobs:
           import json, os
           scale = max(1, min(2, int("${{ github.event.inputs.scale || '1' }}")))
           base = [
-              # Wave 2B / 2C / 4A Zero-Proxy JSON API Mega-Portals (~13.05M fresh gap)
-              ("olx_in",      "olx.in",          "IN", 2400000, 12),
-              ("olx_br",      "olx.com.br",      "BR", 2600000, 10),
-              ("marktplaats", "marktplaats.nl",  "NL", 1900000,  8),
-              ("divar",       "divar.ir",        "IR", 1800000,  8),
-              ("haraj",       "haraj.com.sa",    "SA", 1500000,  6),
-              ("subito",      "subito.it",       "IT", 1200000,  6),
-              ("magicbricks", "magicbricks.com", "IN", 1200000,  5),
-              ("fotocasa",    "fotocasa.es",     "ES",  650000,  5),
+              # Hetzner-Direct HTTP 200 Zero-Proxy JSON API Mega-Portals (~8.8M fresh gap)
+              ("olx_in",      "olx.in",         "IN", 2400000, 20),
+              ("divar",       "divar.ir",       "IR", 1800000, 12),
+              ("haraj",       "haraj.com.sa",   "SA", 1500000, 10),
+              ("marktplaats", "marktplaats.nl", "NL", 1900000, 10),
+              ("subito",      "subito.it",      "IT", 1200000,  8),
           ]
           include = []
           for adapter, domain, cc, cap, base_parts in base:
@@ -115,6 +112,7 @@ jobs:
             --num-partitions "${{ matrix.num_partitions }}" \
             --workers "$WRK" \
             --jitter "$JIT" \
+            --early-abort-acc 45 \
             --shard-size "$SHARD_SZ" \
             --batch-size 10000 \
             --max-minutes "$MAX_M" \
