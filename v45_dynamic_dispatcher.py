@@ -26,6 +26,8 @@ SKIP_STATUSES = {"COMPLETED", "CAPACITY_CAP_REVIEW", "WAF_BLOCKED_DETAIL", "NO_S
 V5_OWNED_DOMAINS = {
     "bienici.com", "olx.pl", "olx.ua", "olx.ro", "chotot.com",
     "mudah.my", "olx.bg", "olx.kz", "olx.pt", "olx.uz",
+    "olx.in", "olx.com.br", "marktplaats.nl", "divar.ir",
+    "haraj.com.sa", "subito.it", "magicbricks.com", "fotocasa.es",
 }
 
 

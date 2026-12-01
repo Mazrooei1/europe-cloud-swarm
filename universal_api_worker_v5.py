@@ -911,6 +911,449 @@ def run_seloger_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str],
     return out
 
 
+# ==================== ADAPTER 11: OLX INDIA (2.4M, zero-proxy JSON) ==================== #
+_OLX_IN_STATES = [
+    "2001145", "2001146", "2001147", "2001148", "2001149", "2001150", "2001151", "2001152",
+    "2001153", "2001154", "2001155", "2001156", "2001157", "2001158", "2001159", "2001160",
+    "2001161", "2001162", "2001163", "2001164", "2001165", "2001166", "2001167", "2001168",
+    "2001169", "2001170", "2001171", "2001172", "2001173", "2001174", "2001175", "2001176",
+    "2001177", "2001178",
+]
+_OLX_IN_CATS = [
+    ("1725", "Residential", "Sale"),
+    ("1723", "Residential", "Rent"),
+    ("1729", "Land", "Sale"),
+    ("1727", "Commercial", "Sale"),
+    ("1731", "Commercial", "Rent"),
+    ("1449", "Residential", "Rent"),
+]
+_OLX_IN_SALE_BUCKETS = [(0, 1500000), (1500000, 3500000), (3500000, 7000000), (7000000, 15000000), (15000000, 50000000), (50000000, 0)]
+_OLX_IN_RENT_BUCKETS = [(0, 10000), (10000, 20000), (20000, 40000), (40000, 100000), (100000, 0)]
+
+
+def build_olx_in_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    for loc in _OLX_IN_STATES:
+        for cid, cat, purpose in _OLX_IN_CATS:
+            buckets = _OLX_IN_SALE_BUCKETS if purpose == "Sale" else _OLX_IN_RENT_BUCKETS
+            for pmin, pmax in buckets:
+                tasks.append({"loc": loc, "cid": cid, "cat": cat, "purpose": purpose, "pmin": pmin, "pmax": pmax})
+    return tasks
+
+
+def run_olx_in_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    headers = {"Accept": "application/json", "Referer": "https://www.olx.in/"}
+    for page in range(0, 25):
+        url = (
+            f"https://www.olx.in/api/relevance/v4/search?category={task['cid']}"
+            f"&location={task['loc']}&page={page}&platform=web-desktop&size=40"
+        )
+        if task["pmin"] > 0:
+            url += f"&price_min={task['pmin']}"
+        if task["pmax"] > 0:
+            url += f"&price_max={task['pmax']}"
+        data = api_get_json(url, headers=headers)
+        if not data or not isinstance(data.get("data"), list):
+            break
+        items = data["data"]
+        if not items:
+            break
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            lid = str(it.get("id") or it.get("ad_id") or "")
+            if not lid:
+                continue
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            price_raw = ((it.get("price") or {}).get("value") or {}).get("raw")
+            price_val = float(price_raw) if isinstance(price_raw, (int, float)) else None
+            loc_res = it.get("locations_resolved") or {}
+            city = str(loc_res.get("ADMIN_LEVEL_3_name") or loc_res.get("ADMIN_LEVEL_1_name") or "")
+            district = str(loc_res.get("SUBLOCALITY_LEVEL_1_name") or "")
+            beds = baths = None
+            area_sqm = None
+            ptype = ""
+            for p in it.get("parameters") or []:
+                k = str(p.get("key") or "")
+                v = p.get("value")
+                if k == "rooms":
+                    try: beds = int(str(v).replace("+", ""))
+                    except Exception: pass
+                elif k == "bathrooms":
+                    try: baths = int(str(v).replace("+", ""))
+                    except Exception: pass
+                elif k in ("ft", "carpetarea") and area_sqm is None:
+                    try: area_sqm = round(float(v) * 0.092903, 2)
+                    except Exception: pass
+                elif k == "type":
+                    ptype = str(p.get("value_name") or "")
+            imgs = [im.get("url") for im in (it.get("images") or []) if isinstance(im, dict) and im.get("url")]
+            locs = it.get("locations") or [{}]
+            lat = locs[0].get("lat") if isinstance(locs, list) and locs else None
+            lon = locs[0].get("lon") if isinstance(locs, list) and locs else None
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.olx.in/item/iid-{lid}",
+                title=str(it.get("title") or ""), category=_norm_category(ptype or task["cat"]),
+                purpose=task["purpose"], price_local=price_val, currency="INR",
+                bedrooms=beds, bathrooms=baths, area_sqm=area_sqm,
+                city=city, district=district, lat=lat, lon=lon,
+                photos_count=len(imgs), photos_urls=imgs,
+                brokerage_name=str(it.get("user_name") or ""),
+                description=str(it.get("description") or ""),
+                created_at=str(it.get("created_at") or ""),
+            ))
+        if len(items) < 40:
+            break
+    return out
+
+
+# ==================== ADAPTER 12: DIVAR IRAN (1.8M, zero-proxy JSON) ==================== #
+_DIVAR_CATS = [
+    ("buy-residential", "Residential", "Sale"),
+    ("rent-residential", "Residential", "Rent"),
+    ("buy-commercial-property", "Commercial", "Sale"),
+    ("rent-commercial-property", "Commercial", "Rent"),
+    ("rent-temporary", "Residential", "Rent"),
+    ("presell", "Residential", "Sale"),
+]
+
+
+def build_divar_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    for city_id in range(1, 45):
+        for slug, cat, purpose in _DIVAR_CATS:
+            tasks.append({"city_id": str(city_id), "slug": slug, "cat": cat, "purpose": purpose})
+    return tasks
+
+
+def _persian_digits_to_float(txt: str) -> Optional[float]:
+    if not txt:
+        return None
+    trans = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+    s = txt.translate(trans)
+    nums = re.findall(r"\d[\d,]*", s)
+    if not nums:
+        return None
+    try:
+        return float(nums[0].replace(",", ""))
+    except Exception:
+        return None
+
+
+def run_divar_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    headers = {"Accept": "application/json", "Content-Type": "application/json", "Origin": "https://divar.ir", "Referer": "https://divar.ir/"}
+    last_post_date = None
+    for page in range(1, 60):
+        pag: Dict[str, Any] = {"@type": "type.googleapis.com/post_list.PaginationData", "page": page}
+        if last_post_date:
+            pag["last_post_date"] = last_post_date
+        payload = {
+            "city_ids": [task["city_id"]],
+            "pagination_data": pag,
+            "search_data": {"form_data": {"data": {"category": {"str": {"value": task["slug"]}}}}},
+        }
+        data = api_post_json("https://api.divar.ir/v8/postlist/w/search", payload=payload, headers=headers)
+        if not data:
+            break
+        widgets = data.get("list_widgets") or []
+        posts = [w for w in widgets if isinstance(w, dict) and w.get("widget_type") == "POST_ROW"]
+        if not posts:
+            break
+        for w in posts:
+            d = w.get("data") or {}
+            pl = (d.get("action") or {}).get("payload") or {}
+            tok = str(pl.get("token") or "")
+            if not tok:
+                continue
+            with seen_lock:
+                if tok in seen:
+                    continue
+                seen.add(tok)
+            wi = pl.get("web_info") or {}
+            title = str(d.get("title") or wi.get("title") or "")
+            city = str(wi.get("city_persian") or "")
+            district = str(wi.get("district_persian") or "")
+            price_val = _persian_digits_to_float(str(d.get("middle_description_text") or ""))
+            img = str(d.get("image_url") or "")
+            imgs = [img] if img else []
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=tok,
+                url=f"https://divar.ir/v/{tok}",
+                title=title, category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="IRR",
+                city=city, district=district,
+                photos_count=int(d.get("image_count") or len(imgs)), photos_urls=imgs,
+                description=f"{d.get('middle_description_text') or ''} | {d.get('bottom_description_text') or ''}".strip(" |"),
+            ))
+        next_pag = data.get("pagination") or {}
+        nxt = next_pag.get("data") or {}
+        last_post_date = nxt.get("last_post_date")
+        if not next_pag.get("has_next_page", True) or len(posts) < 10:
+            break
+    return out
+
+
+# ==================== ADAPTER 13: HARAJ SAUDI ARABIA (1.5M, zero-proxy GraphQL) ==================== #
+_HARAJ_TAGS = [
+    ("اراضي للبيع", "Land", "Sale"),
+    ("فلل للبيع", "Residential", "Sale"),
+    ("شقق للايجار", "Residential", "Rent"),
+    ("شقق للبيع", "Residential", "Sale"),
+    ("عمائر للبيع", "Commercial", "Sale"),
+    ("استراحات للايجار", "Residential", "Rent"),
+    ("مزارع للبيع", "Land", "Sale"),
+    ("ادوار للايجار", "Residential", "Rent"),
+    ("محلات للتقبيل", "Commercial", "Sale"),
+    ("اراضي تجارية للبيع", "Land", "Sale"),
+    ("دبلكسات للبيع", "Residential", "Sale"),
+    ("شاليهات للايجار", "Residential", "Rent"),
+    ("مستودعات للايجار", "Commercial", "Rent"),
+    ("مكاتب للايجار", "Commercial", "Rent"),
+    ("بيوت للبيع", "Residential", "Sale"),
+    ("حراج العقار", "Residential", "Sale"),
+]
+_HARAJ_CITIES = [
+    "", "الرياض", "جدة", "الدمام", "مكة", "المدينة", "الخبر", "أبها", "الطائف",
+    "تبوك", "القصيم", "حائل", "الأحساء", "نجران", "جازان", "ينبع", "الجبيل", "الباحة",
+]
+_HARAJ_Q = (
+    "query FetchAds($tag: String, $city: String, $page: Int) { "
+    "posts(tag: $tag, city: $city, page: $page) { "
+    "items { id title city postDate authorUsername bodyTEXT thumbURL imagesList price { formattedPrice } } } }"
+)
+
+
+def build_haraj_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    for city in _HARAJ_CITIES:
+        for tag, cat, purpose in _HARAJ_TAGS:
+            tasks.append({"city": city, "tag": tag, "cat": cat, "purpose": purpose})
+    return tasks
+
+
+def run_haraj_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    headers = {"Accept": "application/json", "Content-Type": "application/json", "Origin": "https://haraj.com.sa", "Referer": "https://haraj.com.sa/"}
+    for page in range(1, 51):
+        variables: Dict[str, Any] = {"tag": task["tag"], "page": page}
+        if task["city"]:
+            variables["city"] = task["city"]
+        data = api_post_json("https://graphql.haraj.com.sa/?queryName=detailsPosts_tag", payload={"query": _HARAJ_Q, "variables": variables}, headers=headers)
+        items = ((data or {}).get("data") or {}).get("posts", {}).get("items") or []
+        if not items:
+            break
+        for it in items:
+            lid = str(it.get("id") or "")
+            if not lid:
+                continue
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            body = str(it.get("bodyTEXT") or "")
+            p_str = str((it.get("price") or {}).get("formattedPrice") or "")
+            price_val = _persian_digits_to_float(p_str)
+            area_sqm = None
+            m_area = re.search(r"مساحة العقار[:\s]+([\d,.]+)", body)
+            if m_area:
+                try: area_sqm = float(m_area.group(1).replace(",", ""))
+                except Exception: pass
+            beds = None
+            m_rooms = re.search(r"عدد الغرف[:\s]+(\d+)", body)
+            if m_rooms:
+                try: beds = int(m_rooms.group(1))
+                except Exception: pass
+            imgs = [u for u in (it.get("imagesList") or []) if isinstance(u, str)]
+            if not imgs and it.get("thumbURL"):
+                imgs = [str(it["thumbURL"])]
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://haraj.com.sa/11{lid}",
+                title=str(it.get("title") or ""), category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="SAR", bedrooms=beds, area_sqm=area_sqm,
+                city=str(it.get("city") or task["city"]),
+                photos_count=len(imgs), photos_urls=imgs,
+                brokerage_name=str(it.get("authorUsername") or ""),
+                description=body[:2000],
+            ))
+        if len(items) < 15:
+            break
+    return out
+
+
+# ==================== ADAPTER 14: FOTOCASA SPAIN (650k, zero-proxy JSON + unmasked phones) ==================== #
+_FOTOCASA_PROVS = list(range(1, 53))
+_FOTOCASA_TYPES = [
+    (1, 2, "Residential", "Sale"),
+    (3, 2, "Residential", "Rent"),
+    (1, 1, "Residential", "Sale"),
+    (1, 6, "Commercial", "Sale"),
+    (3, 6, "Commercial", "Rent"),
+    (1, 8, "Land", "Sale"),
+    (1, 10, "Commercial", "Sale"),
+]
+
+
+def build_fotocasa_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    for prov in _FOTOCASA_PROVS:
+        for tx, ptype, cat, purpose in _FOTOCASA_TYPES:
+            tasks.append({"prov": prov, "tx": tx, "ptype": ptype, "cat": cat, "purpose": purpose})
+    return tasks
+
+
+def run_fotocasa_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    headers = {"Accept": "application/json", "Origin": "https://www.fotocasa.es", "Referer": "https://www.fotocasa.es/"}
+    for page in range(1, 60):
+        url = (
+            f"https://web.gw.fotocasa.es/v2/propertysearch/search"
+            f"?combinedLocationIds=724,0,{task['prov']},0,0,0,0,0,0&culture=es-ES"
+            f"&isMap=false&pageNumber={page}&platformId=1&sortOrderDesc=true&sortType=scoring"
+            f"&transactionTypeId={task['tx']}&propertyTypeId={task['ptype']}"
+        )
+        data = api_get_json(url, headers=headers)
+        items = (data or {}).get("realEstates") or []
+        if not items:
+            break
+        for it in items:
+            lid = str(it.get("id") or "")
+            if not lid:
+                continue
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            txs = it.get("transactions") or [{}]
+            vals = (txs[0].get("value") or []) if isinstance(txs, list) and txs else []
+            price_val = float(vals[0]) if vals and isinstance(vals[0], (int, float)) else None
+            beds = baths = None
+            area_sqm = None
+            for f in it.get("features") or []:
+                k = f.get("key")
+                fv = (f.get("value") or [None])[0]
+                if k == "rooms" and isinstance(fv, (int, float)): beds = int(fv)
+                elif k == "bathrooms" and isinstance(fv, (int, float)): baths = int(fv)
+                elif k == "surface" and isinstance(fv, (int, float)): area_sqm = float(fv)
+            addr = it.get("address") or {}
+            loc = addr.get("location") or {}
+            coords = addr.get("coordinates") or {}
+            adv = it.get("advertiser") or {}
+            detail_path = (it.get("detail") or {}).get("es") or f"/es/inmueble/{lid}"
+            imgs = [m.get("url") for m in (it.get("multimedias") or []) if isinstance(m, dict) and m.get("url")]
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.fotocasa.es{detail_path}",
+                title=str(addr.get("ubication") or f"Property {lid}").strip(),
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="EUR", bedrooms=beds, bathrooms=baths, area_sqm=area_sqm,
+                city=str(loc.get("level5") or loc.get("level2") or "").strip(),
+                district=str(loc.get("level7") or loc.get("level8") or "").strip(),
+                postal=str(addr.get("zipCode") or ""),
+                lat=coords.get("latitude"), lon=coords.get("longitude"),
+                photos_count=len(imgs), photos_urls=imgs,
+                phone=str(adv.get("phone") or ""),
+                brokerage_name=str(adv.get("clientAlias") or ""),
+                description=str(it.get("description") or "")[:2000],
+            ))
+        if len(items) < 25:
+            break
+    return out
+
+
+# ==================== ADAPTER 15: MAGICBRICKS INDIA (1.2M, zero-proxy JSON) ==================== #
+_MB_CITIES = [
+    ("3327", "Bangalore"), ("2624", "New Delhi"), ("4320", "Mumbai"), ("4378", "Pune"),
+    ("2060", "Hyderabad"), ("5196", "Chennai"), ("6903", "Kolkata"), ("2951", "Gurgaon"),
+    ("6403", "Noida"), ("2690", "Ahmedabad"), ("4341", "Navi Mumbai"), ("4442", "Thane"),
+    ("6146", "Ghaziabad"), ("2945", "Faridabad"), ("5488", "Jaipur"), ("6426", "Lucknow"),
+    ("2481", "Chandigarh"), ("3578", "Kochi"), ("2959", "Indore"), ("2696", "Surat"),
+    ("2698", "Vadodara"), ("4338", "Nagpur"), ("5199", "Coimbatore"), ("2077", "Visakhapatnam"),
+    ("5483", "Udaipur"), ("2732", "Bhopal"), ("4560", "Bhubaneswar"), ("2685", "Rajkot"),
+    ("4339", "Nashik"), ("3349", "Mysore"),
+]
+_MB_TYPES = [
+    ("S", "10002", "Residential", "Sale"),
+    ("S", "10001,10017", "Residential", "Sale"),
+    ("S", "10000", "Land", "Sale"),
+    ("S", "10007,10008,10009", "Commercial", "Sale"),
+    ("R", "10002,10001,10017", "Residential", "Rent"),
+    ("R", "10007,10008,10009", "Commercial", "Rent"),
+]
+
+
+def build_magicbricks_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    for cid, cname in _MB_CITIES:
+        for cat_code, ptypes, cat, purpose in _MB_TYPES:
+            tasks.append({"cid": cid, "cname": cname, "cat_code": cat_code, "ptypes": ptypes, "cat": cat, "purpose": purpose})
+    return tasks
+
+
+def run_magicbricks_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    headers = {"Accept": "application/json", "Referer": "https://www.magicbricks.com/"}
+    for page in range(1, 60):
+        offset = (page - 1) * 30
+        url = (
+            f"https://www.magicbricks.com/mbsrp/propertySearch.html?editSearch=Y"
+            f"&category={task['cat_code']}&propertyType={task['ptypes']}&city={task['cid']}"
+            f"&page={page}&groupstart={offset}&offset=0&maxOffset=30&sortBy=premiumRecent&postedSince=-1&isNRI=N&multiLang=en"
+        )
+        data = api_get_json(url, headers=headers)
+        items = (data or {}).get("resultList") or []
+        if not items:
+            break
+        for it in items:
+            lid = str(it.get("id") or it.get("encId") or "")
+            if not lid:
+                continue
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            price_raw = it.get("price")
+            price_val = float(price_raw) if isinstance(price_raw, (int, float)) else None
+            beds = None
+            try: beds = int(str(it.get("bedroomD") or "").split()[0])
+            except Exception: pass
+            baths = None
+            try: baths = int(str(it.get("bathD") or "").split()[0])
+            except Exception: pass
+            area_sqm = None
+            ca = it.get("caSqFt") or it.get("coveredArea") or it.get("carpetArea")
+            try:
+                if ca: area_sqm = round(float(ca) * 0.092903, 2)
+            except Exception:
+                pass
+            u = str(it.get("url") or "")
+            full_url = f"https://www.magicbricks.com/propertyDetails/{u}" if u and not u.startswith("http") else (u or f"https://www.magicbricks.com/propertyDetails/{lid}")
+            img = str(it.get("dImgSrc") or it.get("wapImgUrl") or "")
+            imgs = [img] if img else []
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid, url=full_url,
+                title=str(it.get("propertyTitle") or f"{it.get('bedroomD') or ''} BHK {it.get('propTypeD') or ''} in {it.get('lmtDName') or task['cname']}").strip(),
+                category=_norm_category(str(it.get("propTypeD") or task["cat"])),
+                purpose=task["purpose"], price_local=price_val, currency="INR",
+                bedrooms=beds, bathrooms=baths, area_sqm=area_sqm,
+                city=str(it.get("ctName") or task["cname"]),
+                district=str(it.get("lmtDName") or ""),
+                lat=it.get("pmtLat"), lon=it.get("pmtLong"),
+                photos_count=int(it.get("imgCt") or len(imgs)), photos_urls=imgs,
+                brokerage_name=str(it.get("oname") or it.get("devName") or ""),
+                description=str(it.get("seoDesc") or it.get("dtldesc") or "")[:2000],
+            ))
+        if len(items) < 25:
+            break
+    return out
+
+
 def _flush_v5_shard_bg(
     db_path: Path, work_dir: Path, domain: str, cc: str, shard_index: int,
     shard_prefix: str, rclone_dest: str, ckpt_filename: str, totals_filename: str,
@@ -998,7 +1441,11 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Engine v5.1 Zero-Rework JSON Search/Pagination API Worker")
     parser.add_argument(
         "--adapter", required=True,
-        choices=["bienici", "olx_v1", "chotot", "mudah", "leboncoin", "subito", "immobiliare", "marktplaats", "olx_br", "seloger"],
+        choices=[
+            "bienici", "olx_v1", "chotot", "mudah",
+            "leboncoin", "subito", "immobiliare", "marktplaats", "olx_br", "seloger",
+            "olx_in", "divar", "haraj", "fotocasa", "magicbricks",
+        ],
     )
     parser.add_argument("--domain", required=True)
     parser.add_argument("--country-code", required=True)
@@ -1070,6 +1517,21 @@ def main() -> None:
     elif args.adapter == "seloger":
         all_tasks = build_seloger_tasks()
         runner_fn = run_seloger_task
+    elif args.adapter == "olx_in":
+        all_tasks = build_olx_in_tasks()
+        runner_fn = run_olx_in_task
+    elif args.adapter == "divar":
+        all_tasks = build_divar_tasks()
+        runner_fn = run_divar_task
+    elif args.adapter == "haraj":
+        all_tasks = build_haraj_tasks()
+        runner_fn = run_haraj_task
+    elif args.adapter == "fotocasa":
+        all_tasks = build_fotocasa_tasks()
+        runner_fn = run_fotocasa_task
+    elif args.adapter == "magicbricks":
+        all_tasks = build_magicbricks_tasks()
+        runner_fn = run_magicbricks_task
     else:
         all_tasks = build_mudah_tasks()
         runner_fn = run_mudah_task

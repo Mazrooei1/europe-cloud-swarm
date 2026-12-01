@@ -23,13 +23,13 @@ on:
         required: false
         default: '8'
       scale:
-        description: 'Partition multiplier (default 6 => 120 parallel Hetzner lanes; 1 => 20 lanes)'
+        description: 'Partition multiplier (default 1 => 60 parallel Hetzner lanes across Wave 2B/2C/4A; 2 => 120 lanes)'
         required: false
-        default: '6'
+        default: '1'
 
 jobs:
   build_v5_matrix:
-    name: Build Scaled v5.1 Partition Matrix (Up to 125 Hetzner Lanes)
+    name: Build Scaled v5.1 Partition Matrix (Wave 2B/2C/4A — 60 to 120 Hetzner Lanes)
     runs-on: [self-hosted, Linux, ARM64, hetzner]
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
@@ -39,18 +39,17 @@ jobs:
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
-          scale = max(1, min(6, int("${{ github.event.inputs.scale || '6' }}")))
+          scale = max(1, min(2, int("${{ github.event.inputs.scale || '1' }}")))
           base = [
-              ("bienici", "bienici.com", "FR", 952000, 4),
-              ("olx_v1",  "olx.pl",      "PL", 1500000, 3),
-              ("olx_v1",  "olx.ua",      "UA", 1200000, 3),
-              ("olx_v1",  "olx.ro",      "RO", 800000, 2),
-              ("chotot",  "chotot.com",  "VN", 400000, 2),
-              ("mudah",   "mudah.my",    "MY", 351000, 2),
-              ("olx_v1",  "olx.bg",      "BG", 500000, 1),
-              ("olx_v1",  "olx.kz",      "KZ", 500000, 1),
-              ("olx_v1",  "olx.pt",      "PT", 400000, 1),
-              ("olx_v1",  "olx.uz",      "UZ", 260000, 1),
+              # Wave 2B / 2C / 4A Zero-Proxy JSON API Mega-Portals (~13.05M fresh gap)
+              ("olx_in",      "olx.in",          "IN", 2400000, 12),
+              ("olx_br",      "olx.com.br",      "BR", 2600000, 10),
+              ("marktplaats", "marktplaats.nl",  "NL", 1900000,  8),
+              ("divar",       "divar.ir",        "IR", 1800000,  8),
+              ("haraj",       "haraj.com.sa",    "SA", 1500000,  6),
+              ("subito",      "subito.it",       "IT", 1200000,  6),
+              ("magicbricks", "magicbricks.com", "IN", 1200000,  5),
+              ("fotocasa",    "fotocasa.es",     "ES",  650000,  5),
           ]
           include = []
           for adapter, domain, cc, cap, base_parts in base:
