@@ -48,6 +48,7 @@ jobs:
         run: |
           mkdir -p /tmp/v45_state
           rclone copy \
+            --max-depth 2 \
             --include "checkpoint*.json" \
             --include "portal_totals*.json" \
             --transfers 32 --checkers 32 \
