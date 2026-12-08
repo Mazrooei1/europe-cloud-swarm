@@ -55,7 +55,7 @@ jobs:
           MATRIX_JSON=$(python3 v45_dynamic_dispatcher.py build \
             --manifest v4_global_portals.json \
             --state-dir /tmp/v45_state \
-            --max-runners 35)
+            --max-runners 65)
           echo "matrix=$MATRIX_JSON" >> "$GITHUB_OUTPUT"
           echo "Generated matrix: $MATRIX_JSON"
 

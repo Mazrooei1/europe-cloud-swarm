@@ -1,9 +1,7 @@
 name: Phase 4 WAF-Blocked Proxy Swarm (30 Hetzner Lanes -> portals_v4)
 
 on:
-  schedule:
-    # Dedicated 30-lane Phase 4 allocation on self-hosted Hetzner Arm64 pool
-    - cron: '15 */5 * * *'
+  # Paused automatic schedule: Phase 4 will start after Phase 2 & Phase 3 reach 85% target
   workflow_dispatch:
     inputs:
       max_minutes:
