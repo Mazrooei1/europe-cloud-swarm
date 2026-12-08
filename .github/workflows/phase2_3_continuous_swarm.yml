@@ -15,6 +15,10 @@ on:
         description: 'Records per verified shard (default 50000)'
         required: false
         default: '50000'
+      run_gh_pool:
+        description: 'Also launch 20 GitHub-hosted Phase 2 lanes (fotocasa, olx.in, homes.co.jp, gumtree)'
+        required: false
+        default: 'true'
 
 jobs:
   build_p23_matrix:
@@ -66,7 +70,51 @@ jobs:
           MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
           SHARD_SZ="${{ github.event.inputs.shard_size || '50000' }}"
           python3 phase2_3_continuous_pool_worker.py \
+            --pool hetzner \
             --lane-id "${{ matrix.lane_id }}" \
             --num-lanes "${{ matrix.num_lanes }}" \
+            --max-minutes "$MAX_M" \
+            --shard-size "$SHARD_SZ"
+
+  extract_gh_p2_20:
+    name: P2 Rollover GH Lane ${{ matrix.p }}/20 (fotocasa -> olx.in -> homes -> gumtree)
+    if: ${{ github.event.inputs.run_gh_pool != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        p: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 & rclone
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies
+        run: |
+          pip install -q -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Run GitHub Phase 2 Continuous Rollover Worker
+        run: |
+          MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
+          SHARD_SZ="${{ github.event.inputs.shard_size || '50000' }}"
+          python3 phase2_3_continuous_pool_worker.py \
+            --pool github \
+            --lane-id "${{ matrix.p }}" \
+            --num-lanes 20 \
             --max-minutes "$MAX_M" \
             --shard-size "$SHARD_SZ"
