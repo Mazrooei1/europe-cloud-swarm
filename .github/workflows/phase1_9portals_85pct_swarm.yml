@@ -11,14 +11,14 @@ on:
         description: 'Records per verified shard (default 50000)'
         required: false
         default: '50000'
-      run_magicbricks:
-        description: 'Also launch 20 GitHub-hosted magicbricks.com lanes (default false if already running)'
+      run_gh_pool:
+        description: 'Also launch 20 GitHub-hosted lanes on xe.gr (default true)'
         required: false
-        default: 'false'
+        default: 'true'
 
 jobs:
   build_hetzner_125_matrix:
-    name: Build 125-Lane Hetzner Matrix (Lowest Remaining Phase 1 Portals)
+    name: Build 125-Lane Hetzner Matrix (Lowest 10 of 43 Phase 1 Portals)
     runs-on: [self-hosted, Linux, ARM64, hetzner]
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
@@ -28,12 +28,18 @@ jobs:
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
-          # 125 Hetzner lanes dedicated to the lowest-completion Phase 1 portals with live remaining inventory
-          # (hybel.no & angocasa.com already exhausted 100% of their live sitemaps; magicbricks.com runs on 20 GH lanes)
+          # 125 Hetzner lanes across 9 Hetzner-direct lowest Phase 1 portals
+          # (+ 20 GitHub-hosted lanes below on xe.gr = all 10 lowest Phase 1 portals, 145/145 lanes)
           specs = [
-              ("fourzida",    "4zida.rs",       "RS",  243000, 35),
-              ("marktplaats", "marktplaats.nl", "NL", 1900000, 55),
-              ("dom_ria",     "dom.ria.com",    "UA",  180000, 35),
+              ("v4", "reality.sk",        "SK",  243000, 15),
+              ("v4", "citymax-gt.com",    "GT",  105000,  8),
+              ("v4", "houseinrwanda.com", "RW",   55000,  7),
+              ("v4", "etuovi.com",        "FI",  180000, 15),
+              ("v4", "place.ge",          "GE",  351000, 15),
+              ("v4", "athome.co.jp",      "JP", 1200000, 35),
+              ("v4", "mubawab.tn",        "TN",   95000, 10),
+              ("v4", "mubawab.ma",        "MA",   95000, 10),
+              ("v4", "kilid.com",         "IR",  128250, 10),
           ]
           include = []
           for adapter, domain, cc, cap, n in specs:
@@ -81,7 +87,19 @@ jobs:
           MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
           SHARD_SZ="${{ github.event.inputs.shard_size || '50000' }}"
           ADAPTER="${{ matrix.adapter }}"
-          if [ "$ADAPTER" = "v1" ]; then
+          if [ "$ADAPTER" = "v4" ]; then
+            python3 universal_cloud_worker_v4.py \
+              --domain "${{ matrix.domain }}" \
+              --country-code "${{ matrix.cc }}" \
+              --capacity "${{ matrix.capacity }}" \
+              --partition-id "${{ matrix.partition_id }}" \
+              --num-partitions "${{ matrix.num_partitions }}" \
+              --workers 64 \
+              --shard-size "$SHARD_SZ" \
+              --batch-size 10000 \
+              --max-minutes "$MAX_M" \
+              --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals_v4/${{ matrix.domain }}"
+          elif [ "$ADAPTER" = "v1" ]; then
             python3 universal_cloud_worker.py \
               --domain "${{ matrix.domain }}" \
               --country-code "${{ matrix.cc }}" \
@@ -108,8 +126,8 @@ jobs:
           fi
 
   extract_gh_magicbricks_20:
-    name: P1-85% magicbricks.com (p${{ matrix.p }}/20) (IN)
-    if: ${{ github.event.inputs.run_magicbricks == 'true' }}
+    name: P1-85% xe.gr (p${{ matrix.p }}/20) (GR)
+    if: ${{ github.event.inputs.run_gh_pool != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:
@@ -139,21 +157,18 @@ jobs:
           mkdir -p ~/.config/rclone
           printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
 
-      - name: Run magicbricks.com Sharded Worker (20 Free GH Lanes)
+      - name: Run xe.gr Sharded Worker (20 Free GH Lanes)
         run: |
           MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
           SHARD_SZ="${{ github.event.inputs.shard_size || '50000' }}"
-          python3 universal_api_worker_v5.py \
-            --adapter magicbricks \
-            --domain magicbricks.com \
-            --country-code IN \
-            --capacity 1200000 \
+          python3 universal_cloud_worker_v4.py \
+            --domain xe.gr \
+            --country-code GR \
+            --capacity 135000 \
             --partition-id "${{ matrix.p }}" \
             --num-partitions 20 \
-            --workers 8 \
-            --early-abort-acc 40 \
-            --ignore-ledger \
+            --workers 32 \
             --shard-size "$SHARD_SZ" \
             --batch-size 10000 \
             --max-minutes "$MAX_M" \
-            --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals_v4/magicbricks.com"
+            --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals_v4/xe.gr"
