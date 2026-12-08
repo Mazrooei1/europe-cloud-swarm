@@ -11,10 +11,14 @@ on:
         description: 'Records per verified shard (default 50000)'
         required: false
         default: '50000'
+      run_magicbricks:
+        description: 'Also launch 20 GitHub-hosted magicbricks.com lanes (default false if already running)'
+        required: false
+        default: 'false'
 
 jobs:
   build_hetzner_125_matrix:
-    name: Build 125-Lane Hetzner Matrix (8 Phase 1 Portals)
+    name: Build 125-Lane Hetzner Matrix (Lowest Remaining Phase 1 Portals)
     runs-on: [self-hosted, Linux, ARM64, hetzner]
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
@@ -24,11 +28,12 @@ jobs:
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
-          # 125 Hetzner lanes dedicated to the lowest-completion Hetzner-reachable portals
-          # (plus 20 free GitHub-hosted lanes below on magicbricks.com = 145/145 total lanes)
+          # 125 Hetzner lanes dedicated to the lowest-completion Phase 1 portals with live remaining inventory
+          # (hybel.no & angocasa.com already exhausted 100% of their live sitemaps; magicbricks.com runs on 20 GH lanes)
           specs = [
-              ("fourzida", "4zida.rs", "RS", 243000, 80),
-              ("hybel",    "hybel.no", "NO",  40000, 45),
+              ("fourzida",    "4zida.rs",       "RS",  243000, 35),
+              ("marktplaats", "marktplaats.nl", "NL", 1900000, 55),
+              ("dom_ria",     "dom.ria.com",    "UA",  180000, 35),
           ]
           include = []
           for adapter, domain, cc, cap, n in specs:
@@ -104,6 +109,7 @@ jobs:
 
   extract_gh_magicbricks_20:
     name: P1-85% magicbricks.com (p${{ matrix.p }}/20) (IN)
+    if: ${{ github.event.inputs.run_magicbricks == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 340
     strategy:

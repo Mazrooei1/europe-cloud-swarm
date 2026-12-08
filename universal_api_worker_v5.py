@@ -756,17 +756,21 @@ def run_immobiliare_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[s
 
 
 def build_marktplaats_tasks() -> List[Dict[str, Any]]:
-    # Real estate L1/L2 categories on Marktplaats.nl sliced by Dutch postcode prefixes + price bands
+    # Real estate L1/L2 categories on Marktplaats.nl sliced by 50 Dutch postcodes + sorts + directions
     tasks = []
     postcodes = [
-        "1011AA", "1500AA", "2011AA", "2511AA", "3011AA", "3511AA", "3811AA",
-        "4000AA", "4811AA", "5011AA", "5611AA", "6000AA", "6511AA", "6811AA",
-        "7311AA", "7511AA", "8011AA", "8911AA", "9400AA", "9711AA",
+        "1011AA", "1051AA", "1101AA", "1181AA", "1211AA", "1311AA", "1401AA", "1500AA", "1621AA", "1781AA",
+        "1811AA", "2011AA", "2131AA", "2281AA", "2311AA", "2401AA", "2511AA", "2611AA", "2711AA", "2801AA",
+        "2901AA", "3011AA", "3111AA", "3201AA", "3311AA", "3431AA", "3511AA", "3701AA", "3811AA", "4000AA",
+        "4201AA", "4331AA", "4611AA", "4811AA", "5011AA", "5211AA", "5611AA", "5701AA", "5911AA", "6000AA",
+        "6211AA", "6411AA", "6511AA", "6811AA", "7001AA", "7311AA", "7411AA", "7511AA", "8011AA", "8221AA",
+        "8911AA", "9400AA", "9711AA",
     ]
     for cat in (1032, 1033, 1034, 1035, 1036, 1037, 1038, 1039):
         for pc in postcodes:
-            for sort_by in ("SORT_INDEX", "PRICE"):
-                tasks.append({"cat": cat, "pc": pc, "sort": sort_by})
+            for sort_by in ("SORT_INDEX", "PRICE", "OPTIMIZED"):
+                for order in ("DECREASING", "INCREASING"):
+                    tasks.append({"cat": cat, "pc": pc, "sort": sort_by, "order": order})
     return tasks
 
 
@@ -774,9 +778,10 @@ def run_marktplaats_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[s
     out: List[Dict[str, Any]] = []
     headers = {"Accept": "application/json", "Referer": "https://www.marktplaats.nl/"}
     purpose = "rent" if task["cat"] in (1033, 1034) else "sale"
-    pc_q = f"&postcode={task['pc']}&distanceMeters=25000" if task.get("pc") else ""
+    pc_q = f"&postcode={task['pc']}&distanceMeters=15000" if task.get("pc") else ""
+    order = task.get("order", "DECREASING")
     for offset in range(0, 3000, 100):
-        url = f"https://www.marktplaats.nl/lrp/api/search?l1CategoryId=1032&l2CategoryId={task['cat']}&limit=100&offset={offset}&sortBy={task['sort']}&sortOrder=DECREASING{pc_q}"
+        url = f"https://www.marktplaats.nl/lrp/api/search?l1CategoryId=1032&l2CategoryId={task['cat']}&limit=100&offset={offset}&sortBy={task['sort']}&sortOrder={order}{pc_q}"
         data = api_get_json(url, headers=headers)
         listings = (data or {}).get("listings") or []
         if not listings:
@@ -1667,7 +1672,7 @@ def build_dom_ria_tasks() -> List[Dict[str, Any]]:
     ]
     for cat_id, rtype, op, cat, purpose in combos:
         for state_id in range(1, 26):  # All 25 Ukrainian oblasts
-            for page_block in range(0, 5):  # 5 blocks x 20 pages = 100 pages/oblast
+            for page_block in range(0, 18):  # 18 blocks x 20 pages = 360 pages/oblast
                 tasks.append({
                     "cat_id": cat_id, "rtype": rtype, "op": op, "state_id": state_id,
                     "cat": cat, "purpose": purpose, "p_start": page_block * 20, "p_end": (page_block + 1) * 20,
@@ -1991,6 +1996,11 @@ def build_fourzida_tasks() -> List[Dict[str, Any]]:
         for city in cities:
             for pmin, pmax in bands:
                 tasks.append({"seg": seg, "city": city, "cat": cat, "purpose": purpose, "pmin": pmin, "pmax": pmax, "p_start": 1, "p_end": 60})
+    # Also sweep all 4zida.rs/sitemap/ads/sale/* and rent/* sub-sitemaps (100..220 + newest)
+    tasks.append({"sitemap_url": "https://www.4zida.rs/sitemap/ads/newest.xml"})
+    for kind in ("sale", "rent"):
+        for idx in range(100, 225):
+            tasks.append({"sitemap_url": f"https://www.4zida.rs/sitemap/ads/{kind}/{idx}.xml"})
     return tasks
 
 
@@ -1998,6 +2008,36 @@ def run_fourzida_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str]
     out: List[Dict[str, Any]] = []
     sess = get_api_session()
     headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "sr-RS,sr;q=0.9,en;q=0.8"}
+    if task.get("sitemap_url"):
+        try:
+            resp = sess.get(task["sitemap_url"], headers=headers, timeout=14)
+            if resp.status_code != 200:
+                return out
+            locs = re.findall(r"<loc>(https://www\.4zida\.rs/[^<]+)</loc>", resp.text)
+        except Exception:
+            return out
+        for u in locs:
+            parts = [p for p in u.replace("https://www.4zida.rs/", "").strip("/").split("/") if p]
+            if len(parts) < 3:
+                continue
+            lid = parts[-1]
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            seg = parts[0]
+            purpose = "Rent" if "izdavanje" in seg else "Sale"
+            cat = "Land" if "placeva" in seg else ("Commercial" if ("poslovnih" in seg or "garaza" in seg) else "Residential")
+            city = parts[1].replace("-", " ").title()
+            neigh = parts[2].replace("-", " ").title() if len(parts) >= 4 else ""
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=u,
+                title=f"{seg.replace('-', ' ').title()} - {city} {neigh}".strip(),
+                category=cat, purpose=purpose,
+                currency="EUR", city=city, neighborhood=neigh,
+            ))
+        return out
     base = f"https://www.4zida.rs/{task['seg']}/{task['city']}" if task.get("city") else f"https://www.4zida.rs/{task['seg']}"
     pq = ""
     if task.get("pmin", 0) > 0:
