@@ -13,6 +13,7 @@ Combines ALL 5 Engine v3.0 Quality Safeguards (>85% verified accuracy, 0% brand 
 
 import argparse
 import concurrent.futures
+import gc
 import json
 import logging
 import queue
@@ -190,9 +191,9 @@ def main() -> None:
     parser.add_argument("--country-code", default="")
     parser.add_argument("--country-name", default="")
     parser.add_argument("--capacity", type=int, default=0, help="Audited capacity for 110%% circuit breaker")
-    parser.add_argument("--workers", type=int, default=64, help="Concurrent HTTP/2 workers (default 64)")
+    parser.add_argument("--workers", type=int, default=12, help="Concurrent HTTP/2 workers (default 12, memory-safe)")
     parser.add_argument("--shard-size", type=int, default=50000)
-    parser.add_argument("--batch-size", type=int, default=10000)
+    parser.add_argument("--batch-size", type=int, default=2000)
     parser.add_argument("--max-minutes", type=int, default=290)
     parser.add_argument("--max-urls", type=int, default=0)
     parser.add_argument("--partition-id", type=int, default=0, help="0-based partition index for multi-runner sharding")
@@ -345,8 +346,8 @@ def main() -> None:
             rclone_cmd(["copyto", "--checksum", str(out_ckpt), f"{args.rclone_dest}/{ckpt_filename}"], check=False)
         return
 
-    # 2. Cross-Sitemap Producer-Consumer Thread (Zero Inter-Sitemap Drains!)
-    url_queue: "queue.Queue[Optional[Tuple[str, str]]]" = queue.Queue(maxsize=4096)
+    # 2. Cross-Sitemap Producer-Consumer Thread (Memory-Capped <150MB RSS)
+    url_queue: "queue.Queue[Optional[Tuple[str, str]]]" = queue.Queue(maxsize=512)
     sm_pending_counts: Dict[str, int] = {}
     sm_counts_lock = threading.Lock()
     stop_producer = threading.Event()
@@ -359,10 +360,25 @@ def main() -> None:
             res = fetch_url(sm_url, timeout=12, max_retries=2)
             if not res or res[0] != 200:
                 continue
-            all_locs = LOC_RE.findall(res[1])
-            urls = [u.strip() for u in all_locs if is_v45_listing_url(u.strip(), relaxed=args.relaxed_url_filter)]
-            if url_level_sharding and urls:
-                urls = [u for idx, u in enumerate(urls) if idx % num_parts == part_id]
+            xml_body = res[1]
+            del res
+            # Stream-iterate XML with finditer so 44k-URL sitemaps never allocate a giant full list in RAM
+            urls: List[str] = []
+            total_locs = 0
+            matched_idx = 0
+            for m in LOC_RE.finditer(xml_body):
+                total_locs += 1
+                u = m.group(1).strip()
+                if not is_v45_listing_url(u, relaxed=args.relaxed_url_filter):
+                    continue
+                if url_level_sharding:
+                    if matched_idx % num_parts == part_id:
+                        urls.append(u)
+                    matched_idx += 1
+                else:
+                    urls.append(u)
+            del xml_body
+            gc.collect()
             if not urls:
                 with sm_counts_lock:
                     completed_sm.add(sm_url)
@@ -376,7 +392,7 @@ def main() -> None:
                 sm_pending_counts[sm_url] = len(urls)
             if sm_idx <= 5 or sm_idx % 25 == 0:
                 logger.info("[%s][p%d/%d] Prefetched sitemap %d/%d: %d/%d URLs queued",
-                            domain, part_id, num_parts, sm_idx, len(my_pending), len(urls), len(all_locs))
+                            domain, part_id, num_parts, sm_idx, len(my_pending), len(urls), total_locs)
             for u in urls:
                 if stop_producer.is_set() or time.time() >= deadline_ts:
                     break
@@ -387,6 +403,8 @@ def main() -> None:
                         break
                     except queue.Full:
                         continue
+            del urls
+            gc.collect()
         # Sentinel to signal consumer that all sitemaps are enqueued
         url_queue.put(None)
 
@@ -406,7 +424,7 @@ def main() -> None:
     batch_buf: List[Dict[str, Any]] = []
     waf_consecutive_403 = 0
     stop_reason: Optional[str] = None
-    max_in_flight = args.workers * 2
+    max_in_flight = max(4, args.workers)
     producer_done = False
 
     # Effective per-partition capacity share so sharded runners don't overshoot 110%

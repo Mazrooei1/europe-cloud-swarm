@@ -29,34 +29,26 @@ logging.basicConfig(
 logger = logging.getLogger("phase1_rollover")
 
 # Tuple: (engine, adapter, domain, cc, capacity, workers, slice_budget_min)
-# Ordered from lowest % achieved upward across Phase 1 (<85% portals),
-# anchored by multi-million Hetzner-reachable portals so lanes NEVER run dry.
+# Pruned to ONLY remaining <85% Phase 1 portals; workers capped at 8–10 on Hetzner (<150MB RAM/container)
 HETZNER_QUEUE: List[Tuple[str, str, str, str, int, int, int]] = [
-    ("v4", "v4",          "reality.sk",           "SK",  243000, 16, 25),
-    ("v4", "v4",          "citymax-gt.com",       "GT",  105000, 16, 25),
-    ("v4", "v4",          "houseinrwanda.com",    "RW",   55000, 16, 25),
-    ("v4", "v4",          "place.ge",             "GE",  351000, 20, 35),
-    ("v4", "v4",          "athome.co.jp",         "JP", 1200000, 24, 60),
-    ("v4", "v4",          "mubawab.tn",           "TN",   95000,  6, 30),
-    ("v4", "v4",          "mubawab.ma",           "MA",   95000,  6, 30),
-    ("v4", "v4",          "2dehands.be",          "BE",  135000, 20, 35),
-    ("v4", "v4",          "bayut.jo",             "JO",   71000, 20, 25),
-    ("v5", "marktplaats", "marktplaats.nl",       "NL", 1900000,  8, 60),
-    ("v4", "v4",          "hitad.lk",             "LK",  350000, 20, 35),
-    ("v4", "v4",          "propertybook.co.zw",   "ZW",   74000, 16, 25),
-    ("v4", "v4",          "nehnutelnosti.sk",     "SK",  180000, 20, 35),
-    ("v4", "v4",          "blocket.se",           "SE",  135000, 20, 35),
-    ("v4", "v4",          "finn.no",              "NO",  350000, 20, 45),
-    ("v4", "v4",          "kleinanzeigen.de",     "DE", 2500000, 24, 75),
-    ("v4", "v4",          "immobilienscout24.at", "AT",   95000, 16, 30),
-    ("v4", "v4",          "corotos.com.do",       "DO",  105000, 16, 30),
-    ("v5", "fourzida",    "4zida.rs",             "RS",  243000,  8, 30),
+    ("v4", "v4",          "kleinanzeigen.de",   "DE", 2500000, 10, 75),
+    ("v5", "marktplaats", "marktplaats.nl",     "NL", 1900000,  8, 60),
+    ("v5", "fourzida",    "4zida.rs",           "RS",  243000,  8, 35),
+    ("v4", "v4",          "hitad.lk",           "LK",  351000, 10, 40),
+    ("v4", "v4",          "bayut.jo",           "JO",   71250, 10, 30),
+    ("v4", "v4",          "reality.sk",         "SK",  243000, 10, 30),
+    ("v4", "v4",          "place.ge",           "GE",  351000, 10, 35),
+    ("v4", "v4",          "citymax-gt.com",     "GT",  105000,  8, 25),
+    ("v4", "v4",          "houseinrwanda.com",  "RW",   55000,  8, 25),
+    ("v4", "v4",          "propertybook.co.zw", "ZW",   74250,  8, 25),
+    ("v4", "v4",          "mubawab.tn",         "TN",   95000,  4, 25),
+    ("v4", "v4",          "mubawab.ma",         "MA",   95000,  4, 25),
 ]
 
 GITHUB_QUEUE: List[Tuple[str, str, str, str, int, int, int]] = [
-    ("v4", "v4",          "xe.gr",            "GR",  135000, 24, 55),
+    ("v4", "v4",          "xe.gr",            "GR",  135000, 16, 60),
     ("v5", "magicbricks", "magicbricks.com",  "IN", 1200000,  8, 120),
-    ("v4", "v4",          "kleinanzeigen.de", "DE", 2500000, 24, 90),
+    ("v4", "v4",          "kleinanzeigen.de", "DE", 2500000, 16, 90),
 ]
 
 
@@ -101,7 +93,7 @@ def build_cmd(
         "--force-restart",
         "--relaxed-url-filter",
         "--shard-size", str(shard_size),
-        "--batch-size", "10000",
+        "--batch-size", "2000",
         "--max-minutes", str(budget_min),
         "--rclone-dest", dest,
     ]
