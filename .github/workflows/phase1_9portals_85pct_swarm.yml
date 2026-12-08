@@ -1,0 +1,158 @@
+name: Phase 1 Target-85% Swarm (9 Portals — 125 Hetzner + 20 GH Lanes)
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_minutes:
+        description: 'Soft time budget per runner in minutes (default 290 = 4h50m)'
+        required: false
+        default: '290'
+      shard_size:
+        description: 'Records per verified shard (default 50000)'
+        required: false
+        default: '50000'
+
+jobs:
+  build_hetzner_125_matrix:
+    name: Build 125-Lane Hetzner Matrix (8 Phase 1 Portals)
+    runs-on: [self-hosted, Linux, ARM64, hetzner]
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - name: Generate 125-Lane Sharded Matrix
+        id: gen
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          # Exact 125-lane allocation across the 8 Hetzner-reachable Phase 1 (10-85%) portals
+          specs = [
+              ("dom_ria",     "dom.ria.com",    "UA",  180000, 30),
+              ("willhaben",   "willhaben.at",   "AT",  380000, 30),
+              ("marktplaats", "marktplaats.nl", "NL", 1900000, 25),
+              ("fourzida",    "4zida.rs",       "RS",  243000, 20),
+              ("athome_lu",   "athome.lu",      "LU",   35000, 10),
+              ("hybel",       "hybel.no",       "NO",   40000,  8),
+              ("v1",          "kilid.com",      "IR",  100000,  1),
+              ("v1",          "angocasa.com",   "AO",   20000,  1),
+          ]
+          include = []
+          for adapter, domain, cc, cap, n in specs:
+              for p in range(n):
+                  include.append({
+                      "adapter": adapter,
+                      "domain": domain,
+                      "cc": cc,
+                      "capacity": cap,
+                      "partition_id": p,
+                      "num_partitions": n,
+                      "label": f"{domain} (p{p+1}/{n})" if n > 1 else domain,
+                  })
+          print(f"matrix={json.dumps({'include': include}, separators=(',', ':'))}")
+          PY
+
+  extract_hetzner_125:
+    name: P1-85% ${{ matrix.label }} (${{ matrix.cc }})
+    needs: build_hetzner_125_matrix
+    runs-on: [self-hosted, Linux, ARM64, hetzner]
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 125
+      matrix: ${{ fromJson(needs.build_hetzner_125_matrix.outputs.matrix) }}
+
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Verify Pre-Baked Python & rclone Environment
+        run: |
+          command -v rclone >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq rclone)
+          python3 -c "import curl_cffi, bs4, lxml" 2>/dev/null || pip3 install --break-system-packages -q -r requirements.txt
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Run Sharded Worker toward 85% Target
+        run: |
+          MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
+          SHARD_SZ="${{ github.event.inputs.shard_size || '50000' }}"
+          ADAPTER="${{ matrix.adapter }}"
+          if [ "$ADAPTER" = "v1" ]; then
+            python3 universal_cloud_worker.py \
+              --domain "${{ matrix.domain }}" \
+              --country-code "${{ matrix.cc }}" \
+              --workers 35 \
+              --shard-size "$SHARD_SZ" \
+              --batch-size 10000 \
+              --max-minutes "$MAX_M" \
+              --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals/${{ matrix.domain }}"
+          else
+            python3 universal_api_worker_v5.py \
+              --adapter "$ADAPTER" \
+              --domain "${{ matrix.domain }}" \
+              --country-code "${{ matrix.cc }}" \
+              --capacity "${{ matrix.capacity }}" \
+              --partition-id "${{ matrix.partition_id }}" \
+              --num-partitions "${{ matrix.num_partitions }}" \
+              --workers 8 \
+              --early-abort-acc 40 \
+              --ignore-ledger \
+              --shard-size "$SHARD_SZ" \
+              --batch-size 10000 \
+              --max-minutes "$MAX_M" \
+              --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals_v4/${{ matrix.domain }}"
+          fi
+
+  extract_gh_magicbricks_20:
+    name: P1-85% magicbricks.com (p${{ matrix.p }}/20) (IN)
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        p: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 & rclone
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies
+        run: |
+          pip install -q -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Run magicbricks.com Sharded Worker (20 Free GH Lanes)
+        run: |
+          MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
+          SHARD_SZ="${{ github.event.inputs.shard_size || '50000' }}"
+          python3 universal_api_worker_v5.py \
+            --adapter magicbricks \
+            --domain magicbricks.com \
+            --country-code IN \
+            --capacity 1200000 \
+            --partition-id "${{ matrix.p }}" \
+            --num-partitions 20 \
+            --workers 8 \
+            --early-abort-acc 40 \
+            --ignore-ledger \
+            --shard-size "$SHARD_SZ" \
+            --batch-size 10000 \
+            --max-minutes "$MAX_M" \
+            --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals_v4/magicbricks.com"

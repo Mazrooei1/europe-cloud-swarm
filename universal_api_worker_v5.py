@@ -1641,6 +1641,361 @@ def run_suumo_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], s
     return out
 
 
+# ==================== ADAPTER 19: DOM.RIA.COM (Ukraine, 208k+ JSON API) ==================== #
+def build_dom_ria_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    # category: 1=apartments, 4=houses, 13=commercial, 24=land; operation: 1=sale, 3=rent
+    combos = [
+        (1, 2, 1, "Residential", "Sale"),
+        (1, 2, 3, "Residential", "Rent"),
+        (4, 5, 1, "Residential", "Sale"),
+        (4, 5, 3, "Residential", "Rent"),
+        (13, 0, 1, "Commercial", "Sale"),
+        (13, 0, 3, "Commercial", "Rent"),
+        (24, 0, 1, "Land", "Sale"),
+    ]
+    for cat_id, rtype, op, cat, purpose in combos:
+        for state_id in range(1, 26):  # All 25 Ukrainian oblasts
+            for page_block in range(0, 5):  # 5 blocks x 20 pages = 100 pages/oblast
+                tasks.append({
+                    "cat_id": cat_id, "rtype": rtype, "op": op, "state_id": state_id,
+                    "cat": cat, "purpose": purpose, "p_start": page_block * 20, "p_end": (page_block + 1) * 20,
+                })
+    return tasks
+
+
+def run_dom_ria_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    headers = {"Accept": "application/json", "Referer": "https://dom.ria.com/"}
+    for page in range(task["p_start"], task["p_end"]):
+        url = (
+            f"https://dom.ria.com/node/searchEngine/v2/?category={task['cat_id']}"
+            f"&operation={task['op']}&state_id={task['state_id']}&page={page}&limit=20"
+        )
+        if task["rtype"]:
+            url += f"&realty_type={task['rtype']}"
+        data = api_get_json(url, headers=headers)
+        ids = (data or {}).get("items") or []
+        if not ids:
+            break
+        for rid in ids:
+            lid = str(rid)
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            det = api_get_json(f"https://dom.ria.com/realty/data/{lid}?lang_id=4", headers=headers)
+            if not det or not isinstance(det, dict):
+                continue
+            price_val = None
+            for pk in ("price", "price_total", "priceArr"):
+                pv = det.get(pk)
+                if isinstance(pv, (int, float)) and pv > 0:
+                    price_val = float(pv)
+                    break
+            beds = det.get("rooms_count") if isinstance(det.get("rooms_count"), int) else None
+            area_sqm = float(det["total_square_meters"]) if isinstance(det.get("total_square_meters"), (int, float)) else None
+            city = str(det.get("city_name_uk") or det.get("city_name") or "")
+            neigh = str(det.get("district_name_uk") or det.get("district_name") or "")
+            rel_url = str(det.get("beautiful_url") or f"realty-{lid}.html")
+            full_url = f"https://dom.ria.com/uk/{rel_url.lstrip('/')}"
+            photos = det.get("photos") or {}
+            imgs = []
+            if isinstance(photos, dict):
+                for ph in list(photos.values())[:8]:
+                    if isinstance(ph, dict) and ph.get("file"):
+                        imgs.append(f"https://cdn.riastatic.com/photosnew/dom/photo/{ph['file']}")
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid, url=full_url,
+                title=str(det.get("street_name_uk") or det.get("description_uk") or f"DOM.RIA {lid}")[:160],
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency=str(det.get("currency_type") or "USD"),
+                bedrooms=beds, area_sqm=area_sqm, city=city, neighborhood=neigh,
+                lat=det.get("latitude"), lon=det.get("longitude"),
+                photos_count=len(imgs), photos_urls=imgs,
+                description=str(det.get("description_uk") or det.get("description") or "")[:2000],
+            ))
+        if len(ids) < 20:
+            break
+    return out
+
+
+# ==================== ADAPTER 20: WILLHABEN.AT (Austria, __NEXT_DATA__ JSON) ==================== #
+_WILLHABEN_CATS = [
+    ("eigentumswohnung/eigentumswohnung-angebote", "Residential", "Sale"),
+    ("mietwohnungen/mietwohnung-angebote", "Residential", "Rent"),
+    ("haus-kaufen/haus-angebote", "Residential", "Sale"),
+    ("haus-mieten/haus-angebote", "Residential", "Rent"),
+    ("grundstuecke/grundstueck-angebote", "Land", "Sale"),
+    ("gewerbeimmobilien-kaufen/gewerbeimmobilien-angebote", "Commercial", "Sale"),
+    ("gewerbeimmobilien-mieten/gewerbeimmobilien-angebote", "Commercial", "Rent"),
+]
+_WILLHABEN_AREAS = ["900", "3", "4", "6", "7", "5", "2", "1", "8"]  # All 9 Austrian federal states
+
+
+def build_willhaben_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    sale_bands = [(0, 200000), (200000, 350000), (350000, 550000), (550000, 900000), (900000, 0)]
+    rent_bands = [(0, 750), (750, 1150), (1150, 1800), (1800, 0)]
+    for path_seg, cat, purpose in _WILLHABEN_CATS:
+        bands = rent_bands if purpose == "Rent" else sale_bands
+        for area_id in _WILLHABEN_AREAS:
+            for pmin, pmax in bands:
+                tasks.append({"path": path_seg, "area_id": area_id, "cat": cat, "purpose": purpose, "pmin": pmin, "pmax": pmax})
+    return tasks
+
+
+def run_willhaben_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "de-AT,de;q=0.9"}
+    for page in range(1, 51):
+        url = f"https://www.willhaben.at/iad/immobilien/{task['path']}?areaId={task['area_id']}&rows=30&page={page}"
+        if task["pmin"] > 0:
+            url += f"&PRICE_FROM={task['pmin']}"
+        if task["pmax"] > 0:
+            url += f"&PRICE_TO={task['pmax']}"
+        try:
+            if _REQUEST_JITTER_SEC > 0:
+                time.sleep(_REQUEST_JITTER_SEC)
+            resp = sess.get(url, headers=headers, timeout=14)
+            if resp.status_code != 200:
+                break
+            m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', resp.text, re.S)
+            if not m:
+                break
+            nd = json.loads(m.group(1))
+            ads = ((nd.get("props") or {}).get("pageProps", {}).get("searchResult", {}).get("advertSummaryList", {}).get("advertSummary")) or []
+        except Exception:
+            break
+        if not ads:
+            break
+        for ad in ads:
+            lid = str(ad.get("id") or "")
+            if not lid:
+                continue
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            attrs = {a["name"]: (a.get("values") or [""])[0] for a in ((ad.get("attributes") or {}).get("attribute") or []) if isinstance(a, dict) and a.get("name")}
+            price_val = None
+            try:
+                if attrs.get("PRICE"): price_val = float(attrs["PRICE"])
+            except Exception:
+                pass
+            area_sqm = None
+            try:
+                if attrs.get("ESTATE_SIZE/LIVING_AREA"): area_sqm = float(attrs["ESTATE_SIZE/LIVING_AREA"])
+            except Exception:
+                pass
+            beds = None
+            try:
+                if attrs.get("NUMBER_OF_ROOMS"): beds = int(float(attrs["NUMBER_OF_ROOMS"]))
+            except Exception:
+                pass
+            lat = lon = None
+            coords = str(attrs.get("COORDINATES") or "")
+            if "," in coords:
+                try:
+                    lat_s, lon_s = coords.split(",", 1)
+                    lat, lon = float(lat_s), float(lon_s)
+                except Exception:
+                    pass
+            seo = str(attrs.get("SEO_URL") or f"immobilien/d/{lid}/")
+            imgs = [im.get("mainImageUrl") for im in ((ad.get("advertImageList") or {}).get("advertImage") or []) if isinstance(im, dict) and im.get("mainImageUrl")]
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.willhaben.at/iad/{seo.lstrip('/')}",
+                title=str(attrs.get("HEADING") or ad.get("description") or f"Willhaben {lid}"),
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="EUR", bedrooms=beds, area_sqm=area_sqm,
+                city=str(attrs.get("LOCATION") or ""), postal=str(attrs.get("POSTCODE") or ""),
+                lat=lat, lon=lon, photos_count=len(imgs), photos_urls=imgs,
+                description=str(attrs.get("BODY_DYN") or ad.get("description") or "")[:2000],
+            ))
+        if len(ads) < 25:
+            break
+    return out
+
+
+# ==================== ADAPTER 21: ATHOME.LU (Luxembourg, zero-DOM HTML) ==================== #
+def build_athome_lu_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    modes = [
+        ("vente", "Residential", "Sale"),
+        ("location", "Residential", "Rent"),
+        ("vente/maison", "Residential", "Sale"),
+        ("vente/appartement", "Residential", "Sale"),
+        ("vente/terrain", "Land", "Sale"),
+        ("vente/bureau", "Commercial", "Sale"),
+        ("location/appartement", "Residential", "Rent"),
+        ("location/maison", "Residential", "Rent"),
+    ]
+    for path_seg, cat, purpose in modes:
+        for blk in range(0, 10):  # 10 blocks x 25 pages = 250 pages
+            tasks.append({"path": path_seg, "cat": cat, "purpose": purpose, "p_start": blk * 25 + 1, "p_end": (blk + 1) * 25})
+    return tasks
+
+
+def run_athome_lu_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "fr-LU,fr;q=0.9,en;q=0.8"}
+    for page in range(task["p_start"], task["p_end"] + 1):
+        url = f"https://www.athome.lu/{task['path']}/?page={page}"
+        try:
+            resp = sess.get(url, headers=headers, timeout=14)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        links = list(dict.fromkeys(re.findall(r'href="(/(?:vente|location)/[^"<>]+/id-\d+)"', html)))
+        if not links:
+            break
+        prices = re.findall(r'([\d\s.,]{3,12})\s*€', html)
+        for idx, lk in enumerate(links):
+            m_id = re.search(r'id-(\d+)', lk)
+            lid = m_id.group(1) if m_id else lk
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            parts = [p for p in lk.strip("/").split("/") if p]
+            city = parts[-2].replace("-", " ").title() if len(parts) >= 3 else "Luxembourg"
+            ptype = parts[1].replace("-", " ").title() if len(parts) >= 2 else task["cat"]
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(re.sub(r"[^\d]", "", prices[idx]))
+                except Exception: pass
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.athome.lu{lk}",
+                title=f"{ptype} in {city} (#{lid})",
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="EUR", city=city,
+            ))
+        if len(links) < 10:
+            break
+    return out
+
+
+# ==================== ADAPTER 22: HYBEL.NO (Norway, zero-DOM HTML) ==================== #
+def build_hybel_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    cities = ["", "oslo", "bergen", "trondheim", "stavanger", "tromso", "kristiansand", "drammen", "fredrikstad", "sandnes", "lillestrom", "asker"]
+    for c in cities:
+        for blk in range(0, 6):
+            tasks.append({"city": c, "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20})
+    return tasks
+
+
+def run_hybel_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "nb-NO,nb;q=0.9,en;q=0.8"}
+    base = f"https://hybel.no/bolig-til-leie/{task['city']}/" if task["city"] else "https://hybel.no/bolig-til-leie/"
+    for page in range(task["p_start"], task["p_end"] + 1):
+        try:
+            resp = sess.get(f"{base}?page={page}", headers=headers, timeout=14)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        links = list(dict.fromkeys(re.findall(r'href="(/bolig/\d+/[^"<> ]*)"', html)))
+        if not links:
+            break
+        prices = re.findall(r'([\d\s.,]{3,10})\s*kr', html)
+        for idx, lk in enumerate(links):
+            m_id = re.search(r'/bolig/(\d+)/', lk)
+            lid = m_id.group(1) if m_id else lk
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            slug = lk.rstrip("/").split("/")[-1].replace("-", " ").title()
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(re.sub(r"[^\d]", "", prices[idx]))
+                except Exception: pass
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://hybel.no{lk}",
+                title=slug or f"Hybel {lid}",
+                category="Residential", purpose="Rent",
+                price_local=price_val, currency="NOK",
+                city=task["city"].title() if task["city"] else "Norway",
+            ))
+        if len(links) < 6:
+            break
+    return out
+
+
+# ==================== ADAPTER 23: 4ZIDA.RS (Serbia, 196 links/page zero-DOM HTML) ==================== #
+def build_fourzida_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    modes = [
+        ("prodaja-stanova", "Residential", "Sale"),
+        ("izdavanje-stanova", "Residential", "Rent"),
+        ("prodaja-kuca", "Residential", "Sale"),
+        ("izdavanje-kuca", "Residential", "Rent"),
+        ("prodaja-placeva", "Land", "Sale"),
+        ("prodaja-poslovnih-prostora", "Commercial", "Sale"),
+        ("izdavanje-poslovnih-prostora", "Commercial", "Rent"),
+        ("prodaja-garaza-i-parkinga", "Commercial", "Sale"),
+    ]
+    for seg, cat, purpose in modes:
+        for blk in range(0, 15):  # 15 blocks x 20 pages = 300 pages per category
+            tasks.append({"seg": seg, "cat": cat, "purpose": purpose, "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20})
+    return tasks
+
+
+def run_fourzida_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "sr-RS,sr;q=0.9,en;q=0.8"}
+    for page in range(task["p_start"], task["p_end"] + 1):
+        url = f"https://www.4zida.rs/{task['seg']}?strana={page}"
+        try:
+            resp = sess.get(url, headers=headers, timeout=14)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        links = list(dict.fromkeys(re.findall(rf'href="(/{task["seg"]}/[^"<>?#]+/[0-9a-f]{{16,}})"', html)))
+        if not links:
+            links = list(dict.fromkeys(re.findall(rf'href="(/{task["seg"]}/[^"<>?#]+/[^"<>?#]+/[^"<>?#]+)"', html)))
+        if not links:
+            break
+        prices = re.findall(r'([\d.,]{3,12})\s*€', html)
+        for idx, lk in enumerate(links):
+            lid = lk.rstrip("/").split("/")[-1]
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            parts = [p for p in lk.strip("/").split("/") if p]
+            city = parts[1].replace("-", " ").title() if len(parts) >= 2 else "Serbia"
+            neigh = parts[2].replace("-", " ").title() if len(parts) >= 3 else ""
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(re.sub(r"[^\d]", "", prices[idx]))
+                except Exception: pass
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.4zida.rs{lk}",
+                title=f"{task['seg'].replace('-', ' ').title()} - {city} {neigh}".strip(),
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="EUR", city=city, neighborhood=neigh,
+            ))
+        if len(links) < 10:
+            break
+    return out
+
+
 def _flush_v5_shard_bg(
     db_path: Path, work_dir: Path, domain: str, cc: str, shard_index: int,
     shard_prefix: str, rclone_dest: str, ckpt_filename: str, totals_filename: str,
@@ -1733,6 +2088,7 @@ def main() -> None:
             "leboncoin", "subito", "immobiliare", "marktplaats", "olx_br", "seloger",
             "olx_in", "divar", "haraj", "fotocasa", "magicbricks",
             "sheypoor", "kijiji", "suumo",
+            "dom_ria", "willhaben", "athome_lu", "hybel", "fourzida",
         ],
     )
     parser.add_argument("--domain", required=True)
@@ -1829,6 +2185,21 @@ def main() -> None:
     elif args.adapter == "suumo":
         all_tasks = build_suumo_tasks()
         runner_fn = run_suumo_task
+    elif args.adapter == "dom_ria":
+        all_tasks = build_dom_ria_tasks()
+        runner_fn = run_dom_ria_task
+    elif args.adapter == "willhaben":
+        all_tasks = build_willhaben_tasks()
+        runner_fn = run_willhaben_task
+    elif args.adapter == "athome_lu":
+        all_tasks = build_athome_lu_tasks()
+        runner_fn = run_athome_lu_task
+    elif args.adapter == "hybel":
+        all_tasks = build_hybel_tasks()
+        runner_fn = run_hybel_task
+    elif args.adapter == "fourzida":
+        all_tasks = build_fourzida_tasks()
+        runner_fn = run_fourzida_task
     else:
         all_tasks = build_mudah_tasks()
         runner_fn = run_mudah_task
