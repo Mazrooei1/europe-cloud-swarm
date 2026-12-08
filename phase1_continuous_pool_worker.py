@@ -29,26 +29,26 @@ logging.basicConfig(
 logger = logging.getLogger("phase1_rollover")
 
 # Tuple: (engine, adapter, domain, cc, capacity, workers, slice_budget_min)
-# Pruned to ONLY remaining <85% Phase 1 portals; workers capped at 8–10 on Hetzner (<150MB RAM/container)
+# Remaining <85% Phase 1 portals using ultra-lightweight v5 zero-DOM search grids (<70MB RAM/lane)
 HETZNER_QUEUE: List[Tuple[str, str, str, str, int, int, int]] = [
-    ("v4", "v4",          "kleinanzeigen.de",   "DE", 2500000, 10, 75),
-    ("v5", "marktplaats", "marktplaats.nl",     "NL", 1900000,  8, 60),
-    ("v5", "fourzida",    "4zida.rs",           "RS",  243000,  8, 35),
-    ("v4", "v4",          "hitad.lk",           "LK",  351000, 10, 40),
-    ("v4", "v4",          "bayut.jo",           "JO",   71250, 10, 30),
-    ("v4", "v4",          "reality.sk",         "SK",  243000, 10, 30),
-    ("v4", "v4",          "place.ge",           "GE",  351000, 10, 35),
-    ("v4", "v4",          "citymax-gt.com",     "GT",  105000,  8, 25),
-    ("v4", "v4",          "houseinrwanda.com",  "RW",   55000,  8, 25),
-    ("v4", "v4",          "propertybook.co.zw", "ZW",   74250,  8, 25),
-    ("v4", "v4",          "mubawab.tn",         "TN",   95000,  4, 25),
-    ("v4", "v4",          "mubawab.ma",         "MA",   95000,  4, 25),
+    ("v5", "reality_sk",  "reality.sk",         "SK",  243000,  8, 40),
+    ("v5", "marktplaats", "marktplaats.nl",     "NL", 1900000,  8, 65),
+    ("v5", "fourzida",    "4zida.rs",           "RS",  243000,  8, 40),
+    ("v5", "mubawab",     "mubawab.ma",         "MA",   95000,  4, 35),
+    ("v5", "mubawab",     "mubawab.tn",         "TN",   95000,  4, 35),
+    ("v4", "v4",          "hitad.lk",           "LK",  351000,  8, 35),
+    ("v4", "v4",          "bayut.jo",           "JO",   71250,  8, 30),
+    ("v4", "v4",          "place.ge",           "GE",  351000,  8, 30),
+    ("v4", "v4",          "kleinanzeigen.de",   "DE", 2500000,  8, 60),
 ]
 
+# 20 Free GitHub-Hosted Lanes (clean Azure IPs bypass Hetzner 403/429 on MagicBricks, Etuovi, Mubawab, xe.gr)
 GITHUB_QUEUE: List[Tuple[str, str, str, str, int, int, int]] = [
-    ("v4", "v4",          "xe.gr",            "GR",  135000, 16, 60),
-    ("v5", "magicbricks", "magicbricks.com",  "IN", 1200000,  8, 120),
-    ("v4", "v4",          "kleinanzeigen.de", "DE", 2500000, 16, 90),
+    ("v5", "magicbricks", "magicbricks.com",  "IN", 1200000, 10, 110),
+    ("v5", "etuovi",      "etuovi.com",       "FI",  180000, 10, 55),
+    ("v5", "mubawab",     "mubawab.ma",       "MA",   95000,  6, 45),
+    ("v5", "mubawab",     "mubawab.tn",       "TN",   95000,  6, 45),
+    ("v4", "v4",          "xe.gr",            "GR",  135000, 16, 35),
 ]
 
 
@@ -66,7 +66,7 @@ def build_cmd(
 ) -> List[str]:
     dest = f"gdrive:Global_Cloud_Swarm_Exports/portals_v4/{domain}"
     if engine == "v5":
-        return [
+        cmd = [
             sys.executable, "universal_api_worker_v5.py",
             "--adapter", adapter,
             "--domain", domain,
@@ -77,11 +77,15 @@ def build_cmd(
             "--workers", str(workers),
             "--early-abort-acc", "40",
             "--ignore-ledger",
+            "--ignore-checkpoint",
             "--shard-size", str(shard_size),
-            "--batch-size", "10000",
+            "--batch-size", "2000",
             "--max-minutes", str(budget_min),
             "--rclone-dest", dest,
         ]
+        if adapter == "mubawab":
+            cmd.extend(["--jitter", "0.25"])
+        return cmd
     return [
         sys.executable, "universal_cloud_worker_v4.py",
         "--domain", domain,

@@ -1343,10 +1343,18 @@ _MB_TYPES = [
 
 def build_magicbricks_tasks() -> List[Dict[str, Any]]:
     tasks: List[Dict[str, Any]] = []
+    # Sale budget bands (INR) and Rent budget bands (INR) defeat the 60-page pagination cap
+    sale_budgets = [(0, 4000000), (4000000, 8000000), (8000000, 15000000), (15000000, 30000000), (30000000, 0)]
+    rent_budgets = [(0, 15000), (15000, 30000), (30000, 60000), (60000, 0)]
     for cid, cname in _MB_CITIES:
         for cat_code, ptypes, cat, purpose in _MB_TYPES:
-            for sort in ("premiumRecent", "priceAsc", "priceDesc", "mostRecent"):
-                tasks.append({"cid": cid, "cname": cname, "cat_code": cat_code, "ptypes": ptypes, "cat": cat, "purpose": purpose, "sort": sort})
+            budgets = rent_budgets if cat_code == "R" else sale_budgets
+            for bmin, bmax in budgets:
+                for sort in ("premiumRecent", "priceAsc", "priceDesc", "mostRecent"):
+                    tasks.append({
+                        "cid": cid, "cname": cname, "cat_code": cat_code, "ptypes": ptypes,
+                        "cat": cat, "purpose": purpose, "sort": sort, "bmin": bmin, "bmax": bmax,
+                    })
     return tasks
 
 
@@ -1354,12 +1362,17 @@ def run_magicbricks_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[s
     out: List[Dict[str, Any]] = []
     headers = {"Accept": "application/json", "Referer": "https://www.magicbricks.com/"}
     sort_by = task.get("sort") or "premiumRecent"
+    bq = ""
+    if task.get("bmin", 0) > 0:
+        bq += f"&budgetMin={task['bmin']}"
+    if task.get("bmax", 0) > 0:
+        bq += f"&budgetMax={task['bmax']}"
     for page in range(1, 60):
         offset = (page - 1) * 30
         url = (
             f"https://www.magicbricks.com/mbsrp/propertySearch.html?editSearch=Y"
             f"&category={task['cat_code']}&propertyType={task['ptypes']}&city={task['cid']}"
-            f"&page={page}&groupstart={offset}&offset=0&maxOffset=30&sortBy={sort_by}&postedSince=-1&isNRI=N&multiLang=en"
+            f"&page={page}&groupstart={offset}&offset=0&maxOffset=30&sortBy={sort_by}&postedSince=-1&isNRI=N&multiLang=en{bq}"
         )
         data = api_get_json(url, headers=headers)
         items = (data or {}).get("resultList") or []
@@ -2084,6 +2097,229 @@ def run_fourzida_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str]
     return out
 
 
+# ==================== ADAPTER 24: REALITY.SK (Slovakia, zero-DOM search grid) ==================== #
+def build_reality_sk_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    cats = [
+        ("byty", "Residential"), ("domy", "Residential"), ("pozemky", "Land"),
+        ("priestory", "Commercial"), ("objekty", "Commercial"), ("chaty-a-chalupy", "Residential"),
+    ]
+    cities = [
+        "", "bratislava", "kosice", "presov", "zilina", "banska-bystrica", "nitra", "trnava",
+        "trencin", "martin", "poprad", "prievidza", "zvolen", "povazska-bystrica", "michalovce",
+        "nove-zamky", "spisska-nova-ves", "komarno", "humenne", "levice", "bardejov", "liptovsky-mikulas",
+        "lucenec", "piestany", "ruzomberok", "topolcany", "trebisov", "cadca", "rimavska-sobota",
+        "dubnica-nad-vahom", "pezinok", "dunajska-streda", "partizanske", "vranov-nad-toplou",
+        "sala", "hlohovec", "brezno", "snina", "senica", "nove-mesto-nad-vahom", "malacky", "senec",
+    ]
+    for cat_slug, cat_label in cats:
+        for trans, purpose in (("kupa", "Sale"), ("prenajom", "Rent")):
+            for city in cities:
+                for blk in range(0, 4):
+                    tasks.append({
+                        "cat_slug": cat_slug, "cat": cat_label, "trans": trans, "purpose": purpose,
+                        "city": city, "p_start": blk * 25 + 1, "p_end": (blk + 1) * 25,
+                    })
+    return tasks
+
+
+def run_reality_sk_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "sk-SK,sk;q=0.9,en;q=0.8"}
+    segs = [s for s in (task["cat_slug"], task.get("city", ""), task["trans"]) if s]
+    base = "https://www.reality.sk/" + "/".join(segs) + "/"
+    for page in range(task["p_start"], task["p_end"] + 1):
+        try:
+            resp = sess.get(f"{base}?page={page}", headers=headers, timeout=12)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        links = list(dict.fromkeys(re.findall(r'href="(https://www\.reality\.sk/[^"<>?#]+/[A-Za-z0-9_-]{8,}/?)"', html)))
+        if not links:
+            links = list(dict.fromkeys(re.findall(r'href="(/(?:byty|domy|pozemky|priestory|objekty|chaty-a-chalupy)/[^"<>?#]+/[A-Za-z0-9_-]{8,}/?)"', html)))
+        links = [l for l in links if not re.search(r'/(?:kupa|prenajom|podnajom|vymena)/?$', l)]
+        if not links:
+            break
+        prices = re.findall(r'(\d[\d\s]{2,9})\s*€', html)
+        for idx, lk in enumerate(links):
+            full_u = lk if lk.startswith("http") else f"https://www.reality.sk{lk}"
+            lid = full_u.rstrip("/").split("/")[-1]
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(re.sub(r"[^\d]", "", prices[idx]))
+                except Exception: pass
+            city_lbl = task["city"].replace("-", " ").title() if task.get("city") else "Slovakia"
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=full_u,
+                title=f"{task['cat']} {task['purpose']} - {city_lbl}",
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="EUR", city=city_lbl,
+            ))
+        if len(links) < 8:
+            break
+    return out
+
+
+# ==================== ADAPTER 25: MUBAWAB.MA / MUBAWAB.TN (23 listings/page zero-DOM search) ==================== #
+def build_mubawab_tasks(domain: str) -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    cats = [
+        ("apartments-for-sale", "Residential", "Sale"),
+        ("apartments-for-rent", "Residential", "Rent"),
+        ("houses-for-sale", "Residential", "Sale"),
+        ("houses-for-rent", "Residential", "Rent"),
+        ("villas-and-luxury-homes-for-sale", "Residential", "Sale"),
+        ("villas-and-luxury-homes-for-rent", "Residential", "Rent"),
+        ("land-for-sale", "Land", "Sale"),
+        ("commercial-property-for-sale", "Commercial", "Sale"),
+        ("commercial-property-for-rent", "Commercial", "Rent"),
+        ("offices-for-rent", "Commercial", "Rent"),
+    ]
+    cities_ma = [
+        "", "casablanca", "rabat", "marrakech", "tangier", "agadir", "fes", "kenitra", "mohammedia",
+        "temara", "bouskoura", "dar-bouazza", "sale", "meknes", "oujda", "tetouan", "el-jadida",
+        "essaouira", "nador", "martil", "harhoura", "skhirat", "settat", "beni-mellal", "berrechid",
+    ]
+    cities_tn = [
+        "", "tunis", "ariana", "la-marsa", "sousse", "hammamet", "nabeul", "ben-arous", "sfax",
+        "monastir", "bizerte", "mahdia", "djerba", "carthage", "gammarth", "lac-2", "el-menzah",
+        "ennasr", "soukra", "radès", "manouba", "gabes", "kairouan", "gafsa",
+    ]
+    cities = cities_tn if domain.endswith(".tn") else cities_ma
+    for cslug, cat, purpose in cats:
+        for city in cities:
+            for blk in range(0, 4):
+                tasks.append({
+                    "cslug": cslug, "cat": cat, "purpose": purpose, "city": city,
+                    "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20,
+                })
+    return tasks
+
+
+def run_mubawab_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9,fr;q=0.8"}
+    cur = "TND" if domain.endswith(".tn") else "MAD"
+    base = (
+        f"https://www.{domain}/en/ct/{task['city']}/{task['cslug']}"
+        if task.get("city") else f"https://www.{domain}/en/sc/{task['cslug']}"
+    )
+    link_re = re.compile(r'https://www\.' + re.escape(domain) + r'/(?:en|fr|ar)/a/(\d+)/([^"\'<> ?#]+)')
+    for page in range(task["p_start"], task["p_end"] + 1):
+        try:
+            resp = sess.get(f"{base}:p:{page}", headers=headers, timeout=12)
+            if resp.status_code == 429:
+                time.sleep(1.5)
+                resp = sess.get(f"{base}:p:{page}", headers=headers, timeout=12)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        matches = list(dict.fromkeys(link_re.findall(html)))
+        if not matches:
+            break
+        prices = re.findall(r'([\d\s.,]{3,12})\s*(?:DH|MAD|TND|DT|EUR)', html)
+        for idx, (lid, slug) in enumerate(matches):
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(re.sub(r"[^\d]", "", prices[idx]))
+                except Exception: pass
+            city_lbl = task["city"].replace("-", " ").title() if task.get("city") else ("Tunisia" if cur == "TND" else "Morocco")
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.{domain}/en/a/{lid}/{slug}",
+                title=slug.replace("-", " ").title()[:120] or f"Mubawab {lid}",
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency=cur, city=city_lbl,
+            ))
+        if len(matches) < 10:
+            break
+    return out
+
+
+# ==================== ADAPTER 26: ETUOVI.COM (Finland, SSR search grid) ==================== #
+def build_etuovi_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    cities = [
+        "", "helsinki", "espoo", "tampere", "vantaa", "oulu", "turku", "jyvaskyla", "kuopio",
+        "lahti", "pori", "kouvola", "joensuu", "lappeenranta", "hameenlinna", "vaasa", "seinajoki",
+        "rovaniemi", "mikkeli", "kotka", "salo", "porvoo", "kokkola", "hyvinkaa", "lohja",
+        "jarvenpaa", "rauma", "tuusula", "kirkkonummi", "kajaani", "kerava", "nurmijarvi",
+        "savonlinna", "nokia", "ylojarvi", "kangasala", "vihti", "riihimaki", "raisio", "kaarina",
+        "lempaala", "siilinjarvi", "iisalmi", "tornio", "kuusamo", "kemi", "imatra", "raahe",
+    ]
+    modes = [
+        ("myytavat-asunnot", "Residential", "Sale"),
+        ("myytavat-loma-asunnot", "Residential", "Sale"),
+        ("myytavat-tontit", "Land", "Sale"),
+    ]
+    for seg, cat, purpose in modes:
+        for city in cities:
+            for blk in range(0, 4):
+                tasks.append({
+                    "seg": seg, "cat": cat, "purpose": purpose, "city": city,
+                    "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20,
+                })
+    return tasks
+
+
+def run_etuovi_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "fi-FI,fi;q=0.9,en;q=0.8"}
+    base = f"https://www.etuovi.com/{task['seg']}/{task['city']}" if task.get("city") else f"https://www.etuovi.com/{task['seg']}"
+    for page in range(task["p_start"], task["p_end"] + 1):
+        try:
+            resp = sess.get(f"{base}?sivu={page}", headers=headers, timeout=12)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        ids = list(dict.fromkeys(re.findall(r'/kohde/(\d+)', html)))
+        if not ids:
+            ids = list(dict.fromkeys(re.findall(r'"friendlyId"\s*:\s*"(\d+)"', html)))
+        if not ids:
+            break
+        prices = re.findall(r'"searchPrice"\s*:\s*(\d+(?:\.\d+)?)', html)
+        if not prices:
+            prices = re.findall(r'(\d[\d\s]{2,9})\s*€', html)
+        for idx, lid in enumerate(ids):
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(re.sub(r"[^\d.]", "", prices[idx]))
+                except Exception: pass
+            city_lbl = task["city"].replace("-", " ").title() if task.get("city") else "Finland"
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.etuovi.com/kohde/{lid}",
+                title=f"{task['cat']} {task['purpose']} - {city_lbl} ({lid})",
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="EUR", city=city_lbl,
+            ))
+        if len(ids) < 10:
+            break
+    return out
+
+
 def _flush_v5_shard_bg(
     db_path: Path, work_dir: Path, domain: str, cc: str, shard_index: int,
     shard_prefix: str, rclone_dest: str, ckpt_filename: str, totals_filename: str,
@@ -2177,6 +2413,7 @@ def main() -> None:
             "olx_in", "divar", "haraj", "fotocasa", "magicbricks",
             "sheypoor", "kijiji", "suumo",
             "dom_ria", "willhaben", "athome_lu", "hybel", "fourzida",
+            "reality_sk", "mubawab", "etuovi",
         ],
     )
     parser.add_argument("--domain", required=True)
@@ -2186,6 +2423,7 @@ def main() -> None:
     parser.add_argument("--jitter", type=float, default=0.0, help="Polite per-request jitter in seconds (e.g. 0.25 for OLX/Mudah)")
     parser.add_argument("--early-abort-acc", type=float, default=70.0, help="200-row early-abort min accuracy %% (0 to disable)")
     parser.add_argument("--ignore-ledger", action="store_true", help="Bypass canonical ledger freeze check")
+    parser.add_argument("--ignore-checkpoint", action="store_true", help="Run all grid slices even if prior checkpoint marked old slices done")
     parser.add_argument("--shard-size", type=int, default=50000)
     parser.add_argument("--batch-size", type=int, default=10000)
     parser.add_argument("--max-minutes", type=int, default=290)
@@ -2288,6 +2526,15 @@ def main() -> None:
     elif args.adapter == "fourzida":
         all_tasks = build_fourzida_tasks()
         runner_fn = run_fourzida_task
+    elif args.adapter == "reality_sk":
+        all_tasks = build_reality_sk_tasks()
+        runner_fn = run_reality_sk_task
+    elif args.adapter == "mubawab":
+        all_tasks = build_mubawab_tasks(domain)
+        runner_fn = run_mubawab_task
+    elif args.adapter == "etuovi":
+        all_tasks = build_etuovi_tasks()
+        runner_fn = run_etuovi_task
     else:
         all_tasks = build_mudah_tasks()
         runner_fn = run_mudah_task
@@ -2317,7 +2564,7 @@ def main() -> None:
             except Exception as e:
                 logger.warning("[%s] Could not parse prior checkpoint: %s", domain, e)
 
-    done_slices: Set[str] = set(checkpoint.get("completed_slices") or [])
+    done_slices: Set[str] = set() if args.ignore_checkpoint else set(checkpoint.get("completed_slices") or [])
     part_tasks = [t for i, t in enumerate(all_tasks) if i % num_parts == part_id] if is_sharded else all_tasks
     my_tasks = [t for t in part_tasks if _slice_key(args.adapter, t) not in done_slices]
     logger.info(
