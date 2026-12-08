@@ -1,9 +1,7 @@
 name: Engine v4.5 Dynamic Sharded Quality Swarm (125 Hetzner Lanes -> portals_v4)
 
 on:
-  schedule:
-    # Staggered 5-hour cron on 125-lane self-hosted Hetzner Arm64 pool
-    - cron: '30 */5 * * *'
+  # PAUSED per user directive (Engines Rank 2-5 stopped; running Engine Rank 1 on Phase 1 10-85% portals)
   workflow_dispatch:
     inputs:
       max_minutes:
