@@ -1315,7 +1315,16 @@ _MB_CITIES = [
     ("2481", "Chandigarh"), ("3578", "Kochi"), ("2959", "Indore"), ("2696", "Surat"),
     ("2698", "Vadodara"), ("4338", "Nagpur"), ("5199", "Coimbatore"), ("2077", "Visakhapatnam"),
     ("5483", "Udaipur"), ("2732", "Bhopal"), ("4560", "Bhubaneswar"), ("2685", "Rajkot"),
-    ("4339", "Nashik"), ("3349", "Mysore"),
+    ("4339", "Nashik"), ("3349", "Mysore"), ("6404", "Greater Noida"), ("2954", "Panchkula"),
+    ("4950", "Mohali"), ("4956", "Zirakpur"), ("6417", "Kanpur"), ("6409", "Agra"),
+    ("6443", "Varanasi"), ("6428", "Meerut"), ("6412", "Allahabad"), ("6292", "Dehradun"),
+    ("2330", "Patna"), ("3249", "Ranchi"), ("2187", "Guwahati"), ("4559", "Cuttack"),
+    ("2498", "Raipur"), ("2739", "Gwalior"), ("2745", "Jabalpur"), ("5492", "Jodhpur"),
+    ("5496", "Kota"), ("5475", "Ajmer"), ("3586", "Trivandrum"), ("3575", "Kozhikode"),
+    ("3583", "Thrissur"), ("5215", "Madurai"), ("5225", "Salem"), ("5231", "Trichy"),
+    ("2075", "Vijayawada"), ("2057", "Guntur"), ("3344", "Mangalore"), ("3338", "Hubli"),
+    ("4333", "Aurangabad"), ("4343", "Solapur"), ("4337", "Kolhapur"), ("2682", "Gandhinagar"),
+    ("2687", "Vapi"),
 ]
 _MB_TYPES = [
     ("S", "10002", "Residential", "Sale"),
@@ -1895,12 +1904,16 @@ def build_hybel_tasks() -> List[Dict[str, Any]]:
         "", "oslo", "bergen", "trondheim", "stavanger", "tromso", "kristiansand", "drammen",
         "fredrikstad", "sandnes", "lillestrom", "asker", "baerum", "sarpsborg", "skien",
         "alesund", "sandefjord", "haugesund", "tonsberg", "moss", "porsgrunn", "bodo",
-        "arendal", "hamar", "larvik", "halden", "lillehammer", "molde", "harstad", "gjøvik",
-        "kongsberg", "kristiansund", "narvik", "alta", "elverum",
+        "arendal", "hamar", "larvik", "halden", "lillehammer", "molde", "harstad", "gjovik",
+        "kongsberg", "kristiansund", "narvik", "alta", "elverum", "horten", "grimstad",
+        "kongsvinger", "steinkjer", "levanger", "stjordal", "mo-i-rana", "hammerfest",
+        "voss", "førde", "sogndal", "notodden", "mandal", "flekkefjord", "bryne",
     ]
-    for c in cities:
-        for blk in range(0, 6):
-            tasks.append({"city": c, "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20})
+    types = ["", "rom-i-bofellesskap", "leilighet", "hybel", "hus"]
+    for t in types:
+        for c in cities:
+            for blk in range(0, 6):
+                tasks.append({"type": t, "city": c, "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20})
     return tasks
 
 
@@ -1908,7 +1921,8 @@ def run_hybel_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], s
     out: List[Dict[str, Any]] = []
     sess = get_api_session()
     headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "nb-NO,nb;q=0.9,en;q=0.8"}
-    base = f"https://hybel.no/bolig-til-leie/{task['city']}/" if task["city"] else "https://hybel.no/bolig-til-leie/"
+    segs = [s for s in ("bolig-til-leie", task.get("type", ""), task.get("city", "")) if s]
+    base = "https://hybel.no/" + "/".join(segs) + "/"
     for page in range(task["p_start"], task["p_end"] + 1):
         try:
             resp = sess.get(f"{base}?page={page}", headers=headers, timeout=14)
@@ -1960,15 +1974,23 @@ def build_fourzida_tasks() -> List[Dict[str, Any]]:
         ("prodaja-garaza-i-parkinga", "Commercial", "Sale"),
     ]
     cities = [
-        "", "beograd", "novi-sad", "nis", "kragujevac", "subotica", "pancevo", "zrenjanin",
+        "", "beograd", "beograd/novi-beograd", "beograd/zvezdara", "beograd/vozdovac",
+        "beograd/vracar", "beograd/stari-grad", "beograd/zemun", "beograd/palilula",
+        "beograd/cukarica", "beograd/savski-venac", "beograd/rakovica", "beograd/surcin",
+        "beograd/grocka", "beograd/obrenovac", "beograd/lazarevac", "beograd/mladenovac",
+        "novi-sad", "nis", "kragujevac", "subotica", "pancevo", "zrenjanin",
         "cacak", "kraljevo", "smederevo", "leskovac", "uzice", "valjevo", "krusevac",
         "sabac", "sombor", "zlatibor", "kopaonik", "vrnjacka-banja", "jagodina", "vrsac",
-        "sremska-mitrovica", "pozaravac", "novi-pazar", "loznica", "indjija", "stara-pazova",
+        "sremska-mitrovica", "pozarevac", "novi-pazar", "loznica", "indjija", "stara-pazova",
+        "kikinda", "pirot", "zajecar", "bor", "vranje", "prokuplje", "paracin", "aranjelovac",
     ]
+    price_bands = [(0, 60000), (60000, 110000), (110000, 180000), (180000, 300000), (300000, 0)]
+    rent_bands = [(0, 400), (400, 750), (750, 1400), (1400, 0)]
     for seg, cat, purpose in modes:
+        bands = rent_bands if purpose == "Rent" else price_bands
         for city in cities:
-            for blk in range(0, 5):  # 5 blocks x 20 pages = 100 pages per city/category
-                tasks.append({"seg": seg, "city": city, "cat": cat, "purpose": purpose, "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20})
+            for pmin, pmax in bands:
+                tasks.append({"seg": seg, "city": city, "cat": cat, "purpose": purpose, "pmin": pmin, "pmax": pmax, "p_start": 1, "p_end": 60})
     return tasks
 
 
@@ -1977,8 +1999,13 @@ def run_fourzida_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str]
     sess = get_api_session()
     headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "sr-RS,sr;q=0.9,en;q=0.8"}
     base = f"https://www.4zida.rs/{task['seg']}/{task['city']}" if task.get("city") else f"https://www.4zida.rs/{task['seg']}"
+    pq = ""
+    if task.get("pmin", 0) > 0:
+        pq += f"&skuplje_od={task['pmin']}"
+    if task.get("pmax", 0) > 0:
+        pq += f"&jeftinije_od={task['pmax']}"
     for page in range(task["p_start"], task["p_end"] + 1):
-        url = f"{base}?strana={page}"
+        url = f"{base}?strana={page}{pq}"
         try:
             resp = sess.get(url, headers=headers, timeout=14)
             if resp.status_code != 200:
