@@ -51,12 +51,21 @@ logging.basicConfig(
 )
 logger = logging.getLogger("engine_v45_sharded")
 
-EXTRA_JUNK_URL_RE = re.compile(r"/(?:kodepos|panduan-properti|kpr-kalkulator|artikel)(?:/|$|\?)", re.I)
+EXTRA_JUNK_URL_RE = re.compile(
+    r"(?:/(?:kodepos|panduan-properti|kpr-kalkulator|artikel|blog|news|about|contact|privacy|terms|login|register|signup|faq|help|careers|sitemap)(?:/|$|\?)"
+    r"|\.(?:jpg|jpeg|png|gif|svg|webp|pdf|css|js|xml|ico)(?:\?|$))",
+    re.I,
+)
 
 
-def is_v45_listing_url(u: str) -> bool:
-    if EXTRA_JUNK_URL_RE.search(u):
+def is_v45_listing_url(u: str, relaxed: bool = False) -> bool:
+    if not u or EXTRA_JUNK_URL_RE.search(u):
         return False
+    if relaxed:
+        # Accept any non-homepage, non-junk URL (critical for Greek, Arabic, Slovak, Japanese, Georgian slugs)
+        from urllib.parse import urlparse
+        path = (urlparse(u).path or "").strip("/")
+        return len(path) >= 3
     return is_probable_listing_url(u)
 
 
@@ -191,6 +200,7 @@ def main() -> None:
     parser.add_argument("--work-dir", default="/tmp/v45_work")
     parser.add_argument("--rclone-dest", default="")
     parser.add_argument("--force-restart", action="store_true", help="Ignore stale COMPLETED base checkpoint and re-discover sitemaps")
+    parser.add_argument("--relaxed-url-filter", action="store_true", help="Keep non-English listing URLs instead of English-only regex")
     args = parser.parse_args()
 
     domain = args.domain.strip().lower()
@@ -315,11 +325,15 @@ def main() -> None:
     checkpoint["total_sitemaps"] = len(child_sitemaps)
 
     all_pending = [s for s in child_sitemaps if s not in global_completed_sm and s not in completed_sm]
-    my_pending = [s for idx, s in enumerate(all_pending) if idx % num_parts == part_id] if is_sharded else all_pending
+    url_level_sharding = bool(is_sharded and 0 < len(all_pending) < num_parts)
+    if url_level_sharding:
+        my_pending = list(all_pending)
+    else:
+        my_pending = [s for idx, s in enumerate(all_pending) if idx % num_parts == part_id] if is_sharded else all_pending
 
     logger.info(
-        "[%s][p%d/%d] v4.5 discovered %d sitemaps (%d pending global -> %d assigned to this partition) | workers=%d | cap_limit=%d",
-        domain, part_id, num_parts, len(child_sitemaps), len(all_pending), len(my_pending), args.workers, cap_limit,
+        "[%s][p%d/%d] v4.5 discovered %d sitemaps (%d pending global -> %d assigned, url_shard=%s) | workers=%d | cap_limit=%d",
+        domain, part_id, num_parts, len(child_sitemaps), len(all_pending), len(my_pending), url_level_sharding, args.workers, cap_limit,
     )
 
     if not my_pending:
@@ -346,7 +360,9 @@ def main() -> None:
             if not res or res[0] != 200:
                 continue
             all_locs = LOC_RE.findall(res[1])
-            urls = [u.strip() for u in all_locs if is_v45_listing_url(u.strip())]
+            urls = [u.strip() for u in all_locs if is_v45_listing_url(u.strip(), relaxed=args.relaxed_url_filter)]
+            if url_level_sharding and urls:
+                urls = [u for idx, u in enumerate(urls) if idx % num_parts == part_id]
             if not urls:
                 with sm_counts_lock:
                     completed_sm.add(sm_url)
@@ -399,6 +415,9 @@ def main() -> None:
 
     def process_detail_fast(sm_url: str, u: str) -> Tuple[str, Optional[Dict[str, Any]], int]:
         res = fetch_url(u, timeout=7, max_retries=1)
+        if res and res[0] == 429:
+            time.sleep(0.8)
+            res = fetch_url(u, timeout=9, max_retries=1)
         if not res:
             return sm_url, None, 0
         code, html = res

@@ -1,4 +1,4 @@
-name: Phase 1 Target-85% Swarm (9 Portals — 125 Hetzner + 20 GH Lanes)
+name: Phase 1 Target-85% Swarm (Continuous 145-Lane Rollover Pool)
 
 on:
   workflow_dispatch:
@@ -11,60 +11,43 @@ on:
         description: 'Records per verified shard (default 50000)'
         required: false
         default: '50000'
+      hetzner_lanes:
+        description: 'Number of continuous Hetzner rollover lanes (default 125)'
+        required: false
+        default: '125'
       run_gh_pool:
-        description: 'Also launch 20 GitHub-hosted lanes on xe.gr (default true)'
+        description: 'Also launch 20 GitHub-hosted continuous rollover lanes (xe.gr -> magicbricks -> kleinanzeigen)'
         required: false
         default: 'true'
 
 jobs:
-  build_hetzner_125_matrix:
-    name: Build 125-Lane Hetzner Matrix (Lowest 10 of 43 Phase 1 Portals)
+  build_hetzner_rollover_matrix:
+    name: Build Continuous Hetzner Rollover Pool
     runs-on: [self-hosted, Linux, ARM64, hetzner]
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
     steps:
-      - name: Generate 125-Lane Sharded Matrix
+      - name: Generate Continuous Lane Matrix
         id: gen
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
-          import json
-          # 125 Hetzner lanes across 9 Hetzner-direct lowest Phase 1 portals
-          # (+ 20 GitHub-hosted lanes below on xe.gr = all 10 lowest Phase 1 portals, 145/145 lanes)
-          specs = [
-              ("v4", "reality.sk",        "SK",  243000, 14),
-              ("v4", "citymax-gt.com",    "GT",  105000,  8),
-              ("v4", "houseinrwanda.com", "RW",   55000,  7),
-              ("v4", "etuovi.com",        "FI",  180000,  9),
-              ("v4", "place.ge",          "GE",  351000, 15),
-              ("v4", "athome.co.jp",      "JP", 1200000, 35),
-              ("v4", "mubawab.tn",        "TN",   95000, 10),
-              ("v4", "mubawab.ma",        "MA",   95000, 10),
-              ("v4", "kilid.com",         "IR",  128250, 10),
-          ]
-          include = []
-          for adapter, domain, cc, cap, n in specs:
-              for p in range(n):
-                  include.append({
-                      "adapter": adapter,
-                      "domain": domain,
-                      "cc": cc,
-                      "capacity": cap,
-                      "partition_id": p,
-                      "num_partitions": n,
-                      "label": f"{domain} (p{p+1}/{n})" if n > 1 else domain,
-                  })
+          import json, os
+          n = max(1, min(125, int(os.environ.get("HETZNER_LANES", "125") or "125")))
+          include = [{"lane_id": i, "num_lanes": n} for i in range(n)]
           print(f"matrix={json.dumps({'include': include}, separators=(',', ':'))}")
           PY
+        env:
+          HETZNER_LANES: ${{ github.event.inputs.hetzner_lanes || '125' }}
 
-  extract_hetzner_125:
-    name: P1-85% ${{ matrix.label }} (${{ matrix.cc }})
-    needs: build_hetzner_125_matrix
+  extract_hetzner_rollover:
+    name: P1-Rollover Hetzner Lane ${{ matrix.lane_id }}/${{ matrix.num_lanes }}
+    needs: build_hetzner_rollover_matrix
     runs-on: [self-hosted, Linux, ARM64, hetzner]
     timeout-minutes: 340
     strategy:
       fail-fast: false
       max-parallel: 125
-      matrix: ${{ fromJson(needs.build_hetzner_125_matrix.outputs.matrix) }}
+      matrix: ${{ fromJson(needs.build_hetzner_rollover_matrix.outputs.matrix) }}
 
     steps:
       - name: Checkout Cloud Swarm Repository
@@ -82,52 +65,19 @@ jobs:
           mkdir -p ~/.config/rclone
           printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
 
-      - name: Run Sharded Worker toward 85% Target
+      - name: Run Continuous Phase 1 Rollover Worker
         run: |
           MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
           SHARD_SZ="${{ github.event.inputs.shard_size || '50000' }}"
-          ADAPTER="${{ matrix.adapter }}"
-          if [ "$ADAPTER" = "v4" ]; then
-            python3 universal_cloud_worker_v4.py \
-              --domain "${{ matrix.domain }}" \
-              --country-code "${{ matrix.cc }}" \
-              --capacity "${{ matrix.capacity }}" \
-              --partition-id "${{ matrix.partition_id }}" \
-              --num-partitions "${{ matrix.num_partitions }}" \
-              --workers 64 \
-              --force-restart \
-              --shard-size "$SHARD_SZ" \
-              --batch-size 10000 \
-              --max-minutes "$MAX_M" \
-              --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals_v4/${{ matrix.domain }}"
-          elif [ "$ADAPTER" = "v1" ]; then
-            python3 universal_cloud_worker.py \
-              --domain "${{ matrix.domain }}" \
-              --country-code "${{ matrix.cc }}" \
-              --workers 35 \
-              --shard-size "$SHARD_SZ" \
-              --batch-size 10000 \
-              --max-minutes "$MAX_M" \
-              --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals/${{ matrix.domain }}"
-          else
-            python3 universal_api_worker_v5.py \
-              --adapter "$ADAPTER" \
-              --domain "${{ matrix.domain }}" \
-              --country-code "${{ matrix.cc }}" \
-              --capacity "${{ matrix.capacity }}" \
-              --partition-id "${{ matrix.partition_id }}" \
-              --num-partitions "${{ matrix.num_partitions }}" \
-              --workers 8 \
-              --early-abort-acc 40 \
-              --ignore-ledger \
-              --shard-size "$SHARD_SZ" \
-              --batch-size 10000 \
-              --max-minutes "$MAX_M" \
-              --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals_v4/${{ matrix.domain }}"
-          fi
+          python3 phase1_continuous_pool_worker.py \
+            --pool hetzner \
+            --lane-id "${{ matrix.lane_id }}" \
+            --num-lanes "${{ matrix.num_lanes }}" \
+            --max-minutes "$MAX_M" \
+            --shard-size "$SHARD_SZ"
 
-  extract_gh_magicbricks_20:
-    name: P1-85% xe.gr (p${{ matrix.p }}/20) (GR)
+  extract_gh_rollover_20:
+    name: P1-Rollover GH Lane ${{ matrix.p }}/20 (xe.gr -> magicbricks)
     if: ${{ github.event.inputs.run_gh_pool != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 340
@@ -158,19 +108,13 @@ jobs:
           mkdir -p ~/.config/rclone
           printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
 
-      - name: Run xe.gr Sharded Worker (20 Free GH Lanes)
+      - name: Run Continuous GitHub Rollover Worker (20 Free GH Lanes)
         run: |
           MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
           SHARD_SZ="${{ github.event.inputs.shard_size || '50000' }}"
-          python3 universal_cloud_worker_v4.py \
-            --domain xe.gr \
-            --country-code GR \
-            --capacity 135000 \
-            --partition-id "${{ matrix.p }}" \
-            --num-partitions 20 \
-            --workers 32 \
-            --force-restart \
-            --shard-size "$SHARD_SZ" \
-            --batch-size 10000 \
+          python3 phase1_continuous_pool_worker.py \
+            --pool github \
+            --lane-id "${{ matrix.p }}" \
+            --num-lanes 20 \
             --max-minutes "$MAX_M" \
-            --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/portals_v4/xe.gr"
+            --shard-size "$SHARD_SZ"
