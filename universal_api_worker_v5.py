@@ -1331,19 +1331,21 @@ def build_magicbricks_tasks() -> List[Dict[str, Any]]:
     tasks: List[Dict[str, Any]] = []
     for cid, cname in _MB_CITIES:
         for cat_code, ptypes, cat, purpose in _MB_TYPES:
-            tasks.append({"cid": cid, "cname": cname, "cat_code": cat_code, "ptypes": ptypes, "cat": cat, "purpose": purpose})
+            for sort in ("premiumRecent", "priceAsc", "priceDesc", "mostRecent"):
+                tasks.append({"cid": cid, "cname": cname, "cat_code": cat_code, "ptypes": ptypes, "cat": cat, "purpose": purpose, "sort": sort})
     return tasks
 
 
 def run_magicbricks_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     headers = {"Accept": "application/json", "Referer": "https://www.magicbricks.com/"}
+    sort_by = task.get("sort") or "premiumRecent"
     for page in range(1, 60):
         offset = (page - 1) * 30
         url = (
             f"https://www.magicbricks.com/mbsrp/propertySearch.html?editSearch=Y"
             f"&category={task['cat_code']}&propertyType={task['ptypes']}&city={task['cid']}"
-            f"&page={page}&groupstart={offset}&offset=0&maxOffset=30&sortBy=premiumRecent&postedSince=-1&isNRI=N&multiLang=en"
+            f"&page={page}&groupstart={offset}&offset=0&maxOffset=30&sortBy={sort_by}&postedSince=-1&isNRI=N&multiLang=en"
         )
         data = api_get_json(url, headers=headers)
         items = (data or {}).get("resultList") or []
@@ -1735,13 +1737,17 @@ _WILLHABEN_AREAS = ["900", "3", "4", "6", "7", "5", "2", "1", "8"]  # All 9 Aust
 
 def build_willhaben_tasks() -> List[Dict[str, Any]]:
     tasks: List[Dict[str, Any]] = []
-    sale_bands = [(0, 200000), (200000, 350000), (350000, 550000), (550000, 900000), (900000, 0)]
-    rent_bands = [(0, 750), (750, 1150), (1150, 1800), (1800, 0)]
+    sale_bands = [
+        (0, 100000), (100000, 180000), (180000, 260000), (260000, 350000),
+        (350000, 450000), (450000, 600000), (600000, 850000), (850000, 1300000), (1300000, 0),
+    ]
+    rent_bands = [(0, 550), (550, 800), (800, 1050), (1050, 1350), (1350, 1800), (1800, 2600), (2600, 0)]
     for path_seg, cat, purpose in _WILLHABEN_CATS:
         bands = rent_bands if purpose == "Rent" else sale_bands
         for area_id in _WILLHABEN_AREAS:
             for pmin, pmax in bands:
-                tasks.append({"path": path_seg, "area_id": area_id, "cat": cat, "purpose": purpose, "pmin": pmin, "pmax": pmax})
+                for sort in ("1", "3", "4"):  # 1=date, 3=price asc, 4=price desc
+                    tasks.append({"path": path_seg, "area_id": area_id, "cat": cat, "purpose": purpose, "pmin": pmin, "pmax": pmax, "sort": sort})
     return tasks
 
 
@@ -1749,8 +1755,9 @@ def run_willhaben_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str
     out: List[Dict[str, Any]] = []
     sess = get_api_session()
     headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "de-AT,de;q=0.9"}
+    sort_q = f"&sort={task['sort']}" if task.get("sort") else ""
     for page in range(1, 51):
-        url = f"https://www.willhaben.at/iad/immobilien/{task['path']}?areaId={task['area_id']}&rows=30&page={page}"
+        url = f"https://www.willhaben.at/iad/immobilien/{task['path']}?areaId={task['area_id']}&rows=30&page={page}{sort_q}"
         if task["pmin"] > 0:
             url += f"&PRICE_FROM={task['pmin']}"
         if task["pmax"] > 0:
@@ -1851,7 +1858,7 @@ def run_athome_lu_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str
             html = resp.text
         except Exception:
             break
-        links = list(dict.fromkeys(re.findall(r'href="(/(?:vente|location)/[^"<>]+/id-\d+)"', html)))
+        links = list(dict.fromkeys(re.findall(r'(?:https://www\.athome\.lu)?(/(?:vente|location)/[^"<> \']+?/id-\d+)', html)))
         if not links:
             break
         prices = re.findall(r'([\d\s.,]{3,12})\s*€', html)
@@ -1884,7 +1891,13 @@ def run_athome_lu_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str
 # ==================== ADAPTER 22: HYBEL.NO (Norway, zero-DOM HTML) ==================== #
 def build_hybel_tasks() -> List[Dict[str, Any]]:
     tasks: List[Dict[str, Any]] = []
-    cities = ["", "oslo", "bergen", "trondheim", "stavanger", "tromso", "kristiansand", "drammen", "fredrikstad", "sandnes", "lillestrom", "asker"]
+    cities = [
+        "", "oslo", "bergen", "trondheim", "stavanger", "tromso", "kristiansand", "drammen",
+        "fredrikstad", "sandnes", "lillestrom", "asker", "baerum", "sarpsborg", "skien",
+        "alesund", "sandefjord", "haugesund", "tonsberg", "moss", "porsgrunn", "bodo",
+        "arendal", "hamar", "larvik", "halden", "lillehammer", "molde", "harstad", "gjøvik",
+        "kongsberg", "kristiansund", "narvik", "alta", "elverum",
+    ]
     for c in cities:
         for blk in range(0, 6):
             tasks.append({"city": c, "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20})
@@ -1946,9 +1959,16 @@ def build_fourzida_tasks() -> List[Dict[str, Any]]:
         ("izdavanje-poslovnih-prostora", "Commercial", "Rent"),
         ("prodaja-garaza-i-parkinga", "Commercial", "Sale"),
     ]
+    cities = [
+        "", "beograd", "novi-sad", "nis", "kragujevac", "subotica", "pancevo", "zrenjanin",
+        "cacak", "kraljevo", "smederevo", "leskovac", "uzice", "valjevo", "krusevac",
+        "sabac", "sombor", "zlatibor", "kopaonik", "vrnjacka-banja", "jagodina", "vrsac",
+        "sremska-mitrovica", "pozaravac", "novi-pazar", "loznica", "indjija", "stara-pazova",
+    ]
     for seg, cat, purpose in modes:
-        for blk in range(0, 15):  # 15 blocks x 20 pages = 300 pages per category
-            tasks.append({"seg": seg, "cat": cat, "purpose": purpose, "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20})
+        for city in cities:
+            for blk in range(0, 5):  # 5 blocks x 20 pages = 100 pages per city/category
+                tasks.append({"seg": seg, "city": city, "cat": cat, "purpose": purpose, "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20})
     return tasks
 
 
@@ -1956,8 +1976,9 @@ def run_fourzida_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str]
     out: List[Dict[str, Any]] = []
     sess = get_api_session()
     headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "sr-RS,sr;q=0.9,en;q=0.8"}
+    base = f"https://www.4zida.rs/{task['seg']}/{task['city']}" if task.get("city") else f"https://www.4zida.rs/{task['seg']}"
     for page in range(task["p_start"], task["p_end"] + 1):
-        url = f"https://www.4zida.rs/{task['seg']}?strana={page}"
+        url = f"{base}?strana={page}"
         try:
             resp = sess.get(url, headers=headers, timeout=14)
             if resp.status_code != 200:

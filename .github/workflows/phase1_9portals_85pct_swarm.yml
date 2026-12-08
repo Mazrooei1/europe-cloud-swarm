@@ -24,15 +24,13 @@ jobs:
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json
-          # Exact 125-lane allocation across the 8 Hetzner-reachable Phase 1 (10-85%) portals
+          # Exact 125-lane allocation focused on the remaining <85% Phase 1 portals
           specs = [
-              ("dom_ria",     "dom.ria.com",    "UA",  180000, 30),
-              ("willhaben",   "willhaben.at",   "AT",  380000, 30),
+              ("willhaben",   "willhaben.at",   "AT",  380000, 40),
+              ("fourzida",    "4zida.rs",       "RS",  243000, 30),
               ("marktplaats", "marktplaats.nl", "NL", 1900000, 25),
-              ("fourzida",    "4zida.rs",       "RS",  243000, 20),
-              ("athome_lu",   "athome.lu",      "LU",   35000, 10),
-              ("hybel",       "hybel.no",       "NO",   40000,  8),
-              ("v1",          "kilid.com",      "IR",  100000,  1),
+              ("athome_lu",   "athome.lu",      "LU",   35000, 15),
+              ("hybel",       "hybel.no",       "NO",   40000, 14),
               ("v1",          "angocasa.com",   "AO",   20000,  1),
           ]
           include = []
