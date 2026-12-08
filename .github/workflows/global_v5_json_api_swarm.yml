@@ -41,12 +41,15 @@ jobs:
           import json, os
           scale = max(1, min(2, int("${{ github.event.inputs.scale || '1' }}")))
           base = [
-              # Hetzner-Direct HTTP 200 Zero-Proxy JSON API Mega-Portals (~8.8M fresh gap)
-              ("olx_in",      "olx.in",         "IN", 2400000, 20),
-              ("divar",       "divar.ir",       "IR", 1800000, 12),
-              ("haraj",       "haraj.com.sa",   "SA", 1500000, 10),
-              ("marktplaats", "marktplaats.nl", "NL", 1900000, 10),
-              ("subito",      "subito.it",      "IT", 1200000,  8),
+              # 8 Hetzner-Direct HTTP 200 Zero-Proxy Mega-Portals (~12.25M fresh gap, 9,721 deep slices)
+              ("olx_in",      "olx.in",         "IN", 2400000, 12),
+              ("suumo",       "suumo.jp",       "JP", 1900000, 10),
+              ("divar",       "divar.ir",       "IR", 1800000, 10),
+              ("haraj",       "haraj.com.sa",   "SA", 1500000,  7),
+              ("subito",      "subito.it",      "IT", 1250000,  7),
+              ("kijiji",      "kijiji.ca",      "CA",  950000,  5),
+              ("marktplaats", "marktplaats.nl", "NL", 1900000,  5),
+              ("sheypoor",    "sheypoor.com",   "IR",  600000,  4),
           ]
           include = []
           for adapter, domain, cc, cap, base_parts in base:

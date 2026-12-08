@@ -632,12 +632,16 @@ def run_leboncoin_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str
 
 
 def build_subito_tasks() -> List[Dict[str, Any]]:
-    # Categories: 7=Appartamenti, 29=Case/Ville, 30=Terreni, 31=Uffici/Locali, 32=Garage
+    # Categories: 7=Appartamenti, 29=Case/Ville, 30=Terreni, 31=Uffici/Locali, 32=Garage, 8=Stanze
     tasks = []
-    for cat in ("7", "29", "30", "31", "32"):
+    sale_bands = [(0, 80000), (80000, 150000), (150000, 250000), (250000, 450000), (450000, 0)]
+    rent_bands = [(0, 500), (500, 900), (900, 1500), (1500, 0)]
+    for cat in ("7", "29", "30", "31", "32", "8"):
         for reg in range(1, 21):
             for typ in ("s", "u"):  # s=sale, u=rent
-                tasks.append({"cat": cat, "reg": str(reg), "typ": typ})
+                bands = rent_bands if typ == "u" else sale_bands
+                for ps, pe in bands:
+                    tasks.append({"cat": cat, "reg": str(reg), "typ": typ, "ps": ps, "pe": pe})
     return tasks
 
 
@@ -645,8 +649,13 @@ def run_subito_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], 
     out: List[Dict[str, Any]] = []
     headers = {"Accept": "application/json", "Origin": "https://www.subito.it", "Referer": "https://www.subito.it/"}
     purpose = "rent" if task["typ"] == "u" else "sale"
-    for start in range(0, 2000, 50):
-        url = f"https://hades.subito.it/v1/search/items?c={task['cat']}&r={task['reg']}&t={task['typ']}&lim=50&start={start}&sort=datedesc"
+    pq = ""
+    if task.get("ps", 0) > 0:
+        pq += f"&ps={task['ps']}"
+    if task.get("pe", 0) > 0:
+        pq += f"&pe={task['pe']}"
+    for start in range(0, 2500, 50):
+        url = f"https://hades.subito.it/v1/search/items?c={task['cat']}&r={task['reg']}&t={task['typ']}&lim=50&start={start}&sort=datedesc{pq}"
         data = api_get_json(url, headers=headers)
         ads = (data or {}).get("ads") or []
         if not ads:
@@ -934,8 +943,15 @@ _OLX_IN_CATS = [
     ("1731", "Commercial", "Rent"),
     ("1449", "Residential", "Rent"),
 ]
-_OLX_IN_SALE_BUCKETS = [(0, 1500000), (1500000, 3500000), (3500000, 7000000), (7000000, 15000000), (15000000, 50000000), (50000000, 0)]
-_OLX_IN_RENT_BUCKETS = [(0, 10000), (10000, 20000), (20000, 40000), (40000, 100000), (100000, 0)]
+_OLX_IN_SALE_BUCKETS = [
+    (0, 500000), (500000, 1200000), (1200000, 2200000), (2200000, 3500000),
+    (3500000, 5000000), (5000000, 7500000), (7500000, 11000000), (11000000, 18000000),
+    (18000000, 35000000), (35000000, 0),
+]
+_OLX_IN_RENT_BUCKETS = [
+    (0, 6000), (6000, 11000), (11000, 17000), (17000, 25000),
+    (25000, 40000), (40000, 75000), (75000, 0),
+]
 
 
 def build_olx_in_tasks() -> List[Dict[str, Any]]:
@@ -944,17 +960,19 @@ def build_olx_in_tasks() -> List[Dict[str, Any]]:
         for cid, cat, purpose in _OLX_IN_CATS:
             buckets = _OLX_IN_SALE_BUCKETS if purpose == "Sale" else _OLX_IN_RENT_BUCKETS
             for pmin, pmax in buckets:
-                tasks.append({"loc": loc, "cid": cid, "cat": cat, "purpose": purpose, "pmin": pmin, "pmax": pmax})
+                for sort in ("desc-creation", "asc-price"):
+                    tasks.append({"loc": loc, "cid": cid, "cat": cat, "purpose": purpose, "pmin": pmin, "pmax": pmax, "sort": sort})
     return tasks
 
 
 def run_olx_in_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     headers = {"Accept": "application/json", "Referer": "https://www.olx.in/"}
+    sort_q = f"&sorting={task['sort']}" if task.get("sort") else ""
     for page in range(0, 25):
         url = (
             f"https://www.olx.in/api/relevance/v4/search?category={task['cid']}"
-            f"&location={task['loc']}&page={page}&platform=web-desktop&size=40"
+            f"&location={task['loc']}&page={page}&platform=web-desktop&size=40{sort_q}"
         )
         if task["pmin"] > 0:
             url += f"&price_min={task['pmin']}"
@@ -1032,9 +1050,12 @@ _DIVAR_CATS = [
 
 def build_divar_tasks() -> List[Dict[str, Any]]:
     tasks: List[Dict[str, Any]] = []
-    for city_id in range(1, 45):
+    # Top 120 Iranian cities x 6 real-estate categories x 4 size bands (defeats pagination cap)
+    size_bands = [(0, 70), (70, 110), (110, 180), (180, 0)]
+    for city_id in range(1, 121):
         for slug, cat, purpose in _DIVAR_CATS:
-            tasks.append({"city_id": str(city_id), "slug": slug, "cat": cat, "purpose": purpose})
+            for smin, smax in size_bands:
+                tasks.append({"city_id": str(city_id), "slug": slug, "cat": cat, "purpose": purpose, "smin": smin, "smax": smax})
     return tasks
 
 
@@ -1060,10 +1081,18 @@ def run_divar_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], s
         pag: Dict[str, Any] = {"@type": "type.googleapis.com/post_list.PaginationData", "page": page}
         if last_post_date:
             pag["last_post_date"] = last_post_date
+        form_data: Dict[str, Any] = {"category": {"str": {"value": task["slug"]}}}
+        if task.get("smin", 0) > 0 or task.get("smax", 0) > 0:
+            rng: Dict[str, Any] = {}
+            if task.get("smin", 0) > 0:
+                rng["minimum"] = str(task["smin"])
+            if task.get("smax", 0) > 0:
+                rng["maximum"] = str(task["smax"])
+            form_data["size"] = {"number_range": rng}
         payload = {
             "city_ids": [task["city_id"]],
             "pagination_data": pag,
-            "search_data": {"form_data": {"data": {"category": {"str": {"value": task["slug"]}}}}},
+            "search_data": {"form_data": {"data": form_data}},
         }
         data = api_post_json("https://api.divar.ir/v8/postlist/w/search", payload=payload, headers=headers)
         if not data:
@@ -1128,6 +1157,9 @@ _HARAJ_TAGS = [
 _HARAJ_CITIES = [
     "", "الرياض", "جدة", "الدمام", "مكة", "المدينة", "الخبر", "أبها", "الطائف",
     "تبوك", "القصيم", "حائل", "الأحساء", "نجران", "جازان", "ينبع", "الجبيل", "الباحة",
+    "عرعر", "سكاكا", "الخرج", "حفر الباطن", "خميس مشيط", "بريدة", "عنيزة", "القطيف",
+    "الظهران", "المجمعة", "بيشة", "محايل عسير", "القنفذة", "رابغ", "الدوادمي", "الزلفي",
+    "الرس", "شرورة", "طريف", "رفحاء", "ضباء", "الوجه",
 ]
 _HARAJ_Q = (
     "query FetchAds($tag: String, $city: String, $page: Int) { "
@@ -1361,6 +1393,254 @@ def run_magicbricks_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[s
     return out
 
 
+# ==================== ADAPTER 16: SHEYPOOR IRAN (~600k, Hetzner-direct JSON) ==================== #
+_SHEYPOOR_PROVS = [
+    "tehran-province", "alborz", "isfahan-province", "fars", "razavi-khorasan", "east-azerbaijan",
+    "mazandaran", "gilan", "khuzestan", "qom-province", "kerman-province", "west-azerbaijan",
+    "kermanshah-province", "golestan", "markazi", "hamedan-province", "yazd-province", "qazvin-province",
+    "hormozgan", "bushehr-province", "ardabil-province", "zanjan-province", "lorestan", "kurdistan",
+    "semnan-province", "sistan-baluchestan", "khorasan-north", "khorasan-south", "ilam-province",
+    "chaharmahal-bakhtiari", "kohgiluyeh-boyer-ahmad",
+]
+_SHEYPOOR_CATS = [
+    ("houses-apartments-for-sale", "Residential", "Sale"),
+    ("houses-apartments-for-rent", "Residential", "Rent"),
+    ("commercial-properties-for-sale", "Commercial", "Sale"),
+    ("commercial-properties-for-rent", "Commercial", "Rent"),
+    ("land", "Land", "Sale"),
+    ("short-term-rentals", "Residential", "Rent"),
+]
+
+
+def build_sheypoor_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    for prov in _SHEYPOOR_PROVS:
+        for slug, cat, purpose in _SHEYPOOR_CATS:
+            tasks.append({"prov": prov, "slug": slug, "cat": cat, "purpose": purpose})
+    return tasks
+
+
+def run_sheypoor_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    headers = {"Accept": "application/json", "Referer": "https://www.sheypoor.com/"}
+    for page in range(1, 80):
+        url = f"https://www.sheypoor.com/api/v10.0.0/search/{task['prov']}/{task['slug']}?p={page}"
+        data = api_get_json(url, headers=headers)
+        items = (data or {}).get("data") or []
+        if not items:
+            break
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            lid = str(it.get("id") or "")
+            if not lid:
+                continue
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            attrs = it.get("attributes") or {}
+            prices = attrs.get("price") or []
+            p_raw = str(prices[0].get("amount") or "") if isinstance(prices, list) and prices and isinstance(prices[0], dict) else ""
+            price_val = _persian_digits_to_float(p_raw)
+            imgs_raw = attrs.get("images") or []
+            imgs = []
+            for im in imgs_raw:
+                if isinstance(im, str):
+                    imgs.append(im)
+                elif isinstance(im, dict) and im.get("url"):
+                    imgs.append(str(im["url"]))
+            loc = str(attrs.get("location") or "")
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=str(attrs.get("url") or f"https://www.sheypoor.com/v/{lid}.html"),
+                title=str(attrs.get("title") or ""),
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="IRR",
+                city=loc.split("،")[0].strip() if loc else task["prov"],
+                neighborhood=loc.split("،")[1].strip() if "،" in loc else "",
+                photos_count=len(imgs), photos_urls=imgs,
+                description=str(attrs.get("description") or ""),
+            ))
+        if len(items) < 20:
+            break
+    return out
+
+
+# ==================== ADAPTER 17: KIJIJI CANADA (950k, Hetzner-direct __NEXT_DATA__) ==================== #
+_KIJIJI_LOCS = [
+    ("ontario", "l9004"), ("quebec", "l9001"), ("british-columbia", "l9007"), ("alberta", "l9003"),
+    ("manitoba", "l9006"), ("saskatchewan", "l9009"), ("nova-scotia", "l9002"), ("new-brunswick", "l9005"),
+    ("newfoundland", "l9008"), ("prince-edward-island", "l9011"),
+    ("gta-greater-toronto-area", "l1700272"), ("ville-de-montreal", "l1700281"),
+    ("vancouver", "l1700287"), ("calgary", "l1700199"), ("ottawa", "l1700185"),
+]
+_KIJIJI_CATS = [
+    ("b-apartments-condos", "c37", "Residential", "Rent"),
+    ("b-for-rent", "c30349001", "Residential", "Rent"),
+    ("b-house-rental", "c43", "Residential", "Rent"),
+    ("b-room-rental-roommate", "c36", "Residential", "Rent"),
+    ("b-real-estate-for-sale", "c641", "Residential", "Sale"),
+    ("b-commercial-office-space", "c40", "Commercial", "Rent"),
+    ("b-land-for-sale", "c644", "Land", "Sale"),
+]
+
+
+def build_kijiji_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    for loc_slug, loc_id in _KIJIJI_LOCS:
+        for cat_slug, cat_id, cat, purpose in _KIJIJI_CATS:
+            tasks.append({"loc_slug": loc_slug, "loc_id": loc_id, "cat_slug": cat_slug, "cat_id": cat_id, "cat": cat, "purpose": purpose})
+    return tasks
+
+
+def run_kijiji_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-CA,en;q=0.9"}
+    for page in range(1, 60):
+        page_seg = f"/page-{page}" if page > 1 else ""
+        url = f"https://www.kijiji.ca/{task['cat_slug']}/{task['loc_slug']}{page_seg}/{task['cat_id']}{task['loc_id']}"
+        try:
+            if _REQUEST_JITTER_SEC > 0:
+                time.sleep(_REQUEST_JITTER_SEC)
+            resp = sess.get(url, headers=headers, timeout=14)
+            if resp.status_code != 200:
+                break
+            m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', resp.text, re.S)
+            if not m:
+                break
+            nd = json.loads(m.group(1))
+            ap = (nd.get("props") or {}).get("pageProps", {}).get("__APOLLO_STATE__") or {}
+        except Exception:
+            break
+        listings = [v for k, v in ap.items() if isinstance(v, dict) and (k.startswith("RealEstateListing:") or k.startswith("Listing:"))]
+        if not listings:
+            break
+        for it in listings:
+            lid = str(it.get("id") or "")
+            if not lid:
+                continue
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            pobj = it.get("price") or {}
+            cents = pobj.get("amount") if isinstance(pobj, dict) else None
+            price_val = round(float(cents) / 100.0, 2) if isinstance(cents, (int, float)) and cents > 0 else None
+            loc = it.get("location") or {}
+            coords = loc.get("coordinates") or {}
+            imgs = [u for u in (it.get("imageUrls") or []) if isinstance(u, str)]
+            u = str(it.get("url") or f"/v-real-estate/{lid}")
+            full_url = f"https://www.kijiji.ca{u}" if u.startswith("/") else u
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid, url=full_url,
+                title=str(it.get("title") or ""),
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="CAD",
+                city=str(loc.get("name") or task["loc_slug"]),
+                lat=coords.get("latitude"), lon=coords.get("longitude"),
+                photos_count=len(imgs), photos_urls=imgs,
+                description=str(it.get("description") or "")[:2000],
+                date_posted=str(it.get("activationDate") or ""),
+            ))
+        if len(listings) < 30:
+            break
+    return out
+
+
+# ==================== ADAPTER 18: SUUMO JAPAN (1.9M, Hetzner-direct zero-DOM HTML) ==================== #
+_SUUMO_PREFS = [
+    ("010", "01"), ("020", "02"), ("020", "03"), ("020", "04"), ("020", "05"), ("020", "06"), ("020", "07"),
+    ("030", "08"), ("030", "09"), ("030", "10"), ("030", "11"), ("030", "12"), ("030", "13"), ("030", "14"),
+    ("040", "15"), ("040", "16"), ("040", "17"), ("040", "18"), ("040", "19"), ("040", "20"),
+    ("050", "21"), ("050", "22"), ("050", "23"), ("050", "24"),
+    ("060", "25"), ("060", "26"), ("060", "27"), ("060", "28"), ("060", "29"), ("060", "30"),
+    ("070", "31"), ("070", "32"), ("070", "33"), ("070", "34"), ("070", "35"),
+    ("080", "36"), ("080", "37"), ("080", "38"), ("080", "39"),
+    ("090", "40"), ("090", "41"), ("090", "42"), ("090", "43"), ("090", "44"), ("090", "45"), ("090", "46"), ("090", "47"),
+]
+_SUUMO_MODES = [
+    ("040", "Residential", "Rent", "chintai"),
+    ("011", "Residential", "Sale", "ms/chuko"),
+    ("021", "Residential", "Sale", "ikkodate"),
+    ("030", "Land", "Sale", "tochi"),
+]
+
+
+def build_suumo_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    for ar, ta in _SUUMO_PREFS:
+        for bs, cat, purpose, path_seg in _SUUMO_MODES:
+            for page_block in range(0, 5):  # 5 blocks x 40 pages = 200 pages per pref/mode
+                tasks.append({"ar": ar, "ta": ta, "bs": bs, "cat": cat, "purpose": purpose, "path_seg": path_seg, "p_start": page_block * 40 + 1, "p_end": (page_block + 1) * 40})
+    return tasks
+
+
+def run_suumo_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "ja,en;q=0.8"}
+    is_rent = task["bs"] == "040"
+    for page in range(task["p_start"], task["p_end"] + 1):
+        if is_rent:
+            url = f"https://suumo.jp/jj/chintai/ichiran/FR301FC001/?ar={task['ar']}&bs=040&ta={task['ta']}&pc=50&page={page}"
+        else:
+            url = f"https://suumo.jp/jj/bukken/ichiran/JJ010FJ001/?ar={task['ar']}&bs={task['bs']}&ta={task['ta']}&pc=50&page={page}"
+        try:
+            if _REQUEST_JITTER_SEC > 0:
+                time.sleep(_REQUEST_JITTER_SEC)
+            resp = sess.get(url, headers=headers, timeout=14)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        # Zero-DOM regex extraction of listing cards
+        links = list(dict.fromkeys(re.findall(r'href="(/(?:chintai/jnc_\d+|ms/[^"]+/nc_\d+|ikkodate/[^"]+/nc_\d+|tochi/[^"]+/nc_\d+)/?)"', html)))
+        if not links:
+            break
+        titles = re.findall(r'cassetteitem_content-title">([^<]+)<|property_unit-title[^>]*>\s*<a[^>]*>([^<]+)<', html)
+        addrs = re.findall(r'cassetteitem_detail-col1">([^<]+)<|dottable-value">([^<]*(?:都|道|府|県)[^<]*)<', html)
+        prices = re.findall(r'cassetteitem_price--rent[^>]*>([^<]+)<|dottable-value--2">([^<]+)<', html)
+        areas = re.findall(r'cassetteitem_menseki">([\d.]+)m|([\d.]+)m<sup>2</sup>', html)
+        for idx, lk in enumerate(links):
+            m_id = re.search(r'(?:jnc|nc)_(\d+)', lk)
+            lid = m_id.group(1) if m_id else lk
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            t_pair = titles[idx] if idx < len(titles) else ("", "")
+            title = (t_pair[0] or t_pair[1] or f"SUUMO {lid}").strip()
+            a_pair = addrs[idx] if idx < len(addrs) else ("", "")
+            city = (a_pair[0] or a_pair[1] or "").strip()
+            p_pair = prices[idx] if idx < len(prices) else ("", "")
+            p_txt = (p_pair[0] or p_pair[1] or "").strip()
+            price_val = None
+            m_man = re.search(r'([\d,.]+)\s*万', p_txt)
+            if m_man:
+                try: price_val = round(float(m_man.group(1).replace(",", "")) * 10000.0, 2)
+                except Exception: pass
+            ar_pair = areas[idx] if idx < len(areas) else ("", "")
+            area_sqm = None
+            try:
+                av = ar_pair[0] or ar_pair[1]
+                if av: area_sqm = float(av)
+            except Exception:
+                pass
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://suumo.jp{lk}",
+                title=title, category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="JPY", area_sqm=area_sqm,
+                city=city,
+            ))
+        if len(links) < 15:
+            break
+    return out
+
+
 def _flush_v5_shard_bg(
     db_path: Path, work_dir: Path, domain: str, cc: str, shard_index: int,
     shard_prefix: str, rclone_dest: str, ckpt_filename: str, totals_filename: str,
@@ -1452,6 +1732,7 @@ def main() -> None:
             "bienici", "olx_v1", "chotot", "mudah",
             "leboncoin", "subito", "immobiliare", "marktplaats", "olx_br", "seloger",
             "olx_in", "divar", "haraj", "fotocasa", "magicbricks",
+            "sheypoor", "kijiji", "suumo",
         ],
     )
     parser.add_argument("--domain", required=True)
@@ -1539,6 +1820,15 @@ def main() -> None:
     elif args.adapter == "magicbricks":
         all_tasks = build_magicbricks_tasks()
         runner_fn = run_magicbricks_task
+    elif args.adapter == "sheypoor":
+        all_tasks = build_sheypoor_tasks()
+        runner_fn = run_sheypoor_task
+    elif args.adapter == "kijiji":
+        all_tasks = build_kijiji_tasks()
+        runner_fn = run_kijiji_task
+    elif args.adapter == "suumo":
+        all_tasks = build_suumo_tasks()
+        runner_fn = run_suumo_task
     else:
         all_tasks = build_mudah_tasks()
         runner_fn = run_mudah_task

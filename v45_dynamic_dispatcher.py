@@ -28,6 +28,7 @@ V5_OWNED_DOMAINS = {
     "mudah.my", "olx.bg", "olx.kz", "olx.pt", "olx.uz",
     "olx.in", "olx.com.br", "marktplaats.nl", "divar.ir",
     "haraj.com.sa", "subito.it", "magicbricks.com", "fotocasa.es",
+    "sheypoor.com", "kijiji.ca", "suumo.jp",
 }
 
 
