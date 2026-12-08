@@ -190,6 +190,7 @@ def main() -> None:
     parser.add_argument("--num-partitions", type=int, default=1, help="Total concurrent runners sharing this portal")
     parser.add_argument("--work-dir", default="/tmp/v45_work")
     parser.add_argument("--rclone-dest", default="")
+    parser.add_argument("--force-restart", action="store_true", help="Ignore stale COMPLETED base checkpoint and re-discover sitemaps")
     args = parser.parse_args()
 
     domain = args.domain.strip().lower()
@@ -233,7 +234,7 @@ def main() -> None:
     global_completed_sm: Set[str] = set()
     base_total_extracted = 0
     base_ckpt_file = ckpt_sync_dir / "checkpoint.json"
-    if base_ckpt_file.exists():
+    if base_ckpt_file.exists() and not args.force_restart:
         try:
             base_c = json.loads(base_ckpt_file.read_text(encoding="utf-8"))
             if base_c.get("status") in ("COMPLETED", "CAPACITY_CAP_REVIEW"):
@@ -245,15 +246,16 @@ def main() -> None:
         except Exception:
             pass
 
-    for pf in ckpt_sync_dir.glob("checkpoint_p*.json"):
-        try:
-            pc = json.loads(pf.read_text(encoding="utf-8"))
-            global_completed_sm.update(pc.get("completed_sitemaps", []))
-        except Exception:
-            pass
+    if not args.force_restart:
+        for pf in ckpt_sync_dir.glob("checkpoint_p*.json"):
+            try:
+                pc = json.loads(pf.read_text(encoding="utf-8"))
+                global_completed_sm.update(pc.get("completed_sitemaps", []))
+            except Exception:
+                pass
 
     my_ckpt_file = ckpt_sync_dir / ckpt_filename
-    if my_ckpt_file.exists():
+    if my_ckpt_file.exists() and not args.force_restart:
         checkpoint = json.loads(my_ckpt_file.read_text(encoding="utf-8"))
         logger.info("[%s][p%d/%d] Resuming v4.5: shard=%d, part_extracted=%d, global_sm_done=%d",
                     domain, part_id, num_parts, checkpoint.get("next_shard_index", 1),
@@ -280,7 +282,7 @@ def main() -> None:
     child_sitemaps: List[str] = []
     sm_cache_file = ckpt_sync_dir / "sitemaps_cache.json"
     cache_ttl_s = 86400
-    if sm_cache_file.exists():
+    if sm_cache_file.exists() and not args.force_restart:
         try:
             sc = json.loads(sm_cache_file.read_text(encoding="utf-8"))
             age_s = time.time() - float(sc.get("cached_at_ts", 0))

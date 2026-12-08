@@ -31,10 +31,10 @@ jobs:
           # 125 Hetzner lanes across 9 Hetzner-direct lowest Phase 1 portals
           # (+ 20 GitHub-hosted lanes below on xe.gr = all 10 lowest Phase 1 portals, 145/145 lanes)
           specs = [
-              ("v4", "reality.sk",        "SK",  243000, 15),
+              ("v4", "reality.sk",        "SK",  243000, 14),
               ("v4", "citymax-gt.com",    "GT",  105000,  8),
               ("v4", "houseinrwanda.com", "RW",   55000,  7),
-              ("v4", "etuovi.com",        "FI",  180000, 15),
+              ("v4", "etuovi.com",        "FI",  180000,  9),
               ("v4", "place.ge",          "GE",  351000, 15),
               ("v4", "athome.co.jp",      "JP", 1200000, 35),
               ("v4", "mubawab.tn",        "TN",   95000, 10),
@@ -95,6 +95,7 @@ jobs:
               --partition-id "${{ matrix.partition_id }}" \
               --num-partitions "${{ matrix.num_partitions }}" \
               --workers 64 \
+              --force-restart \
               --shard-size "$SHARD_SZ" \
               --batch-size 10000 \
               --max-minutes "$MAX_M" \
@@ -168,6 +169,7 @@ jobs:
             --partition-id "${{ matrix.p }}" \
             --num-partitions 20 \
             --workers 32 \
+            --force-restart \
             --shard-size "$SHARD_SZ" \
             --batch-size 10000 \
             --max-minutes "$MAX_M" \
