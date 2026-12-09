@@ -1,0 +1,129 @@
+name: Forensic Quantity & Quality Validation (20 Ubuntu Lanes — Full SQLite + Live Spot-Check)
+
+on:
+  schedule:
+    # Daily automated validation at 02:00 UTC (runs strictly on ubuntu-latest, 0 Hetzner lanes used)
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      spot_samples:
+        description: 'Random live URLs to spot-check per portal (default 12; 0 to skip live HTTP checks)'
+        required: false
+        default: '12'
+
+jobs:
+  discover_targets:
+    name: Stage 1 — Discover All Archives & Portals
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install rclone & Dependencies
+        run: |
+          pip install -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+      - name: Configure rclone
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+      - name: Discover Targets
+        run: python3 forensic_validator.py discover --out /tmp/forensic_manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forensic-manifest
+          path: /tmp/forensic_manifest.json
+          retention-days: 3
+
+  forensic_scan:
+    name: Stage 2 — Forensic Scan Lane ${{ matrix.partition_id }}/20
+    needs: discover_targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        partition_id: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install rclone & Dependencies
+        run: |
+          pip install -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+      - name: Configure rclone
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+      - uses: actions/download-artifact@v4
+        with:
+          name: forensic-manifest
+          path: /tmp
+      - name: Run Forensic SQLite Scan + Live Spot-Check
+        run: |
+          SPOTS="${{ github.event.inputs.spot_samples || '12' }}"
+          python3 forensic_validator.py scan \
+            --manifest /tmp/forensic_manifest.json \
+            --partition-id ${{ matrix.partition_id }} \
+            --num-partitions 20 \
+            --spot-samples "$SPOTS" \
+            --work-dir /tmp/forensic_work \
+            --out /tmp/part_${{ matrix.partition_id }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forensic-part-${{ matrix.partition_id }}
+          path: /tmp/part_${{ matrix.partition_id }}.json
+          retention-days: 3
+
+  aggregate_and_publish:
+    name: Stage 3 — Aggregate Report, CSV & Update Ledger
+    needs: forensic_scan
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install rclone
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+      - name: Configure rclone
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: forensic-part-*
+          path: /tmp/forensic_parts
+          merge-multiple: true
+      - name: Aggregate Forensic Results & Update Canonical Ledger
+        run: |
+          python3 forensic_validator.py aggregate \
+            --parts-dir /tmp/forensic_parts \
+            --out-dir /tmp/forensic_out \
+            --rclone-telemetry "gdrive:Global_Cloud_Swarm_Exports/telemetry"
+      - name: Upload Deliverables to Google Drive (Read-Only on Shards)
+        run: |
+          rclone copy --checksum /tmp/forensic_out "gdrive:Global_Cloud_Swarm_Exports/telemetry/forensic_validation"
+          if [ -f /tmp/forensic_out/global_extraction_ledger.json ]; then
+            rclone copyto --checksum /tmp/forensic_out/global_extraction_ledger.json \
+              "gdrive:Global_Cloud_Swarm_Exports/telemetry/global_extraction_ledger.json"
+          fi
+          cat /tmp/forensic_out/forensic_validation_master_report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forensic-validation-deliverables
+          path: /tmp/forensic_out
+          retention-days: 30
