@@ -30,17 +30,15 @@ PHASE2_3_QUEUE: List[Tuple[str, str, str, str, int, int, int, float]] = [
     ("v5", "haraj",    "haraj.com.sa",           "SA", 1500000, 8, 65, 0.10),
     ("v5", "suumo",    "suumo.jp",               "JP", 1900000, 8, 60, 0.05),
     ("v5", "sheypoor", "sheypoor.com",           "IR",  450000, 8, 45, 0.10),
-    # --- Top Phase 3 Portals by Gap (Memory-Capped v4.5 Streaming Sitemap) ---
-    ("v4", "v4",       "bproperty.com",          "BD",  260000, 8, 40, 0.0),
-    ("v4", "v4",       "kaidee.com",             "TH",  351000, 8, 40, 0.0),
-    ("v4", "v4",       "property24.com",         "ZA",  420000, 8, 40, 0.0),
-    ("v4", "v4",       "pbazaar.com",            "BD",  351000, 8, 35, 0.0),
-    ("v4", "v4",       "basobaas.com",           "NP",  351000, 8, 35, 0.0),
-    ("v4", "v4",       "dotproperty.com.ph",     "PH",  351000, 8, 35, 0.0),
-    ("v4", "v4",       "portalinmobiliario.com", "CL",  280000, 8, 35, 0.0),
-    ("v4", "v4",       "myhome.ge",              "GE",  260000, 8, 30, 0.0),
-    ("v4", "v4",       "hamrobazaar.com",        "NP",  260000, 8, 30, 0.0),
-    ("v4", "v4",       "boligportal.dk",         "DK",  243000, 8, 30, 0.0),
+    # --- Top Phase 3 Portals (100% Hetzner-verified HTTP 200 + Live XML Sitemaps) ---
+    ("v4", "v4",       "pbazaar.com",            "BD",  351000, 8, 40, 0.0),
+    ("v4", "v4",       "myhome.ge",              "GE",  260000, 8, 40, 0.0),
+    ("v4", "v4",       "hamrobazaar.com",        "NP",  260000, 8, 40, 0.0),
+    ("v4", "v4",       "591.com.tw",             "TW",  260000, 8, 40, 0.0),
+    ("v4", "v4",       "wortimmo.lu",            "LU",  243000, 8, 35, 0.0),
+    ("v4", "v4",       "storia.ro",              "RO",  243000, 8, 35, 0.0),
+    ("v4", "v4",       "uybor.uz",               "UZ",  195000, 8, 35, 0.0),
+    ("v4", "v4",       "gharbazar.com",          "NP",  195000, 8, 35, 0.0),
 ]
 
 # 20 Free GitHub-Hosted Lanes (clean Azure IPs for Phase 2 portals that block Hetzner IPs)
@@ -123,7 +121,7 @@ def main() -> None:
     elif args.lane_id % 5 < 3:
         start_idx = (args.lane_id // 5 * 3 + args.lane_id % 5) % 6
     else:
-        start_idx = 6 + (args.lane_id % 10)
+        start_idx = 6 + (args.lane_id % (n_q - 6))
     ordered_indices = list(range(start_idx, n_q)) + list(range(0, start_idx))
 
     logger.info(
