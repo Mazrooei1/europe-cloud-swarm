@@ -50,6 +50,22 @@ GITHUB_P2_QUEUE: List[Tuple[str, str, str, str, int, int, int, float]] = [
 ]
 
 
+def portal_already_scraped(domain: str) -> bool:
+    """Strict Zero-Rework bandwidth guard: skip any portal that already has data on Google Drive."""
+    for folder in ("portals_v4", "portals", "portals_v3"):
+        try:
+            out = subprocess.check_output(
+                ["rclone", "lsf", "--files-only", "--max-depth", "1", f"gdrive:Global_Cloud_Swarm_Exports/{folder}/{domain}"],
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+            ).decode(errors="ignore")
+            if any(line.strip().endswith((".jsonl", ".jsonl.gz", ".csv", ".sqlite", "checkpoint.json")) for line in out.splitlines()):
+                return True
+        except Exception:
+            continue
+    return False
+
+
 def build_cmd(
     engine: str,
     adapter: str,
@@ -75,8 +91,6 @@ def build_cmd(
             "--num-partitions", str(num_parts),
             "--workers", str(workers),
             "--early-abort-acc", "40",
-            "--ignore-ledger",
-            "--ignore-checkpoint",
             "--shard-size", str(shard_size),
             "--batch-size", "2000",
             "--max-minutes", str(budget_min),
@@ -93,7 +107,6 @@ def build_cmd(
         "--partition-id", str(part_id),
         "--num-partitions", str(num_parts),
         "--workers", str(workers),
-        "--force-restart",
         "--relaxed-url-filter",
         "--shard-size", str(shard_size),
         "--batch-size", "2000",
@@ -136,6 +149,9 @@ def main() -> None:
             logger.info("[lane=%d] Soft time budget reached (%.0fs left). Exiting cleanly.", args.lane_id, rem_sec)
             break
         engine, adapter, domain, cc, cap, workers, slice_min, jitter = queue[q_idx]
+        if portal_already_scraped(domain):
+            logger.info("[lane=%d/%d] SKIP %s — already scraped on Google Drive (Zero-Rework guard).", args.lane_id, args.num_lanes, domain)
+            continue
         budget_min = max(3, min(slice_min, int(rem_sec // 60)))
         cmd = build_cmd(
             engine=engine, adapter=adapter, domain=domain, cc=cc, capacity=cap,
