@@ -2891,6 +2891,321 @@ def run_boligportal_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[s
     return out
 
 
+# ==================== ADAPTER 34: PROPERATI.COM.CO (Colombia, 31KB JSON-LD + 32/page) ==================== #
+def build_properati_co_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    cities = [
+        "", "bogota-d-c-colombia", "medellin-antioquia", "cali-valle-del-cauca", "barranquilla-atlantico",
+        "cartagena-bolivar", "bucaramanga-santander", "santa-marta-magdalena", "pereira-risaralda",
+        "envigado-antioquia", "chia-cundinamarca", "manizales-caldas", "armenia-quindio",
+        "villavicencio-meta", "ibague-tolima", "cucuta-norte-de-santander", "neiva-huila",
+        "soacha-cundinamarca", "bello-antioquia", "itagui-antioquia", "sabaneta-antioquia",
+        "rionegro-antioquia", "floridablanca-santander", "palmira-valle-del-cauca", "cajica-cundinamarca",
+    ]
+    modes = [
+        ("apartamento/venta", "Residential", "Sale"),
+        ("apartamento/arriendo", "Residential", "Rent"),
+        ("casa/venta", "Residential", "Sale"),
+        ("casa/arriendo", "Residential", "Rent"),
+        ("lote/venta", "Land", "Sale"),
+        ("local/venta", "Commercial", "Sale"),
+        ("local/arriendo", "Commercial", "Rent"),
+        ("oficina/arriendo", "Commercial", "Rent"),
+    ]
+    for seg, cat, purpose in modes:
+        for city in cities:
+            for blk in range(0, 6):
+                tasks.append({
+                    "seg": seg, "cat": cat, "purpose": purpose, "city": city,
+                    "p_start": blk * 15 + 1, "p_end": (blk + 1) * 15,
+                })
+    return tasks
+
+
+def run_properati_co_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "es-CO,es;q=0.9,en;q=0.8"}
+    base = f"https://www.properati.com.co/s/{task['city']}/{task['seg']}" if task.get("city") else f"https://www.properati.com.co/s/{task['seg']}"
+    city_fallback = task["city"].split("-")[0].title() if task.get("city") else "Colombia"
+    for page in range(task["p_start"], task["p_end"] + 1):
+        url = f"{base}/{page}" if page > 1 else base
+        try:
+            resp = sess.get(url, headers=headers, timeout=12)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        # Prefer embedded JSON-LD structured items first
+        added_page = 0
+        for ld_raw in re.findall(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>', html, re.S):
+            try:
+                obj = json.loads(ld_raw)
+            except Exception:
+                continue
+            nodes = obj if isinstance(obj, list) else [obj]
+            for n in nodes:
+                if not isinstance(n, dict):
+                    continue
+                items = []
+                if isinstance(n.get("mainEntity"), dict) and isinstance(n["mainEntity"].get("itemListElement"), list):
+                    items = n["mainEntity"]["itemListElement"]
+                elif isinstance(n.get("itemListElement"), list):
+                    items = n["itemListElement"]
+                for el in items:
+                    it = el.get("item") if isinstance(el, dict) and isinstance(el.get("item"), dict) else el
+                    if not isinstance(it, dict):
+                        continue
+                    u = str(it.get("url") or "")
+                    if "/detalle/" not in u and "/proyecto/" not in u:
+                        continue
+                    lid = u.rstrip("/").split("/")[-1]
+                    with seen_lock:
+                        if lid in seen:
+                            continue
+                        seen.add(lid)
+                    added_page += 1
+                    offers = it.get("offers") or {}
+                    pr = offers.get("price") if isinstance(offers, dict) else None
+                    price_val = float(pr) if isinstance(pr, (int, float)) and pr > 0 else None
+                    addr = it.get("address") or {}
+                    city = addr.get("addressLocality") or city_fallback if isinstance(addr, dict) else city_fallback
+                    state = addr.get("addressRegion") or "" if isinstance(addr, dict) else ""
+                    geo = it.get("geo") or {}
+                    img = it.get("image")
+                    photos = [img] if isinstance(img, str) and img.startswith("http") else (img[:10] if isinstance(img, list) else [])
+                    floor_sz = it.get("floorSize")
+                    area_val = float(floor_sz.get("value")) if isinstance(floor_sz, dict) and isinstance(floor_sz.get("value"), (int, float)) else None
+                    beds = it.get("numberOfBedrooms") or it.get("numberOfRooms")
+                    baths = it.get("numberOfBathroomsTotal")
+                    out.append(_make_record(
+                        domain=domain, cc=cc, listing_id=lid, url=u,
+                        title=str(it.get("name") or f"{task['cat']} {task['purpose']} - {city}")[:200],
+                        category=task["cat"], sub_type=task["seg"].split("/")[0],
+                        purpose="rent" if task["purpose"].lower() == "rent" else "sale",
+                        price_local=price_val, currency="COP",
+                        bedrooms=int(beds) if isinstance(beds, (int, float)) else None,
+                        bathrooms=float(baths) if isinstance(baths, (int, float)) else None,
+                        area_sqm=area_val, city=str(city), state=str(state),
+                        lat=geo.get("latitude") if isinstance(geo, dict) else None,
+                        lon=geo.get("longitude") if isinstance(geo, dict) else None,
+                        photos_count=len(photos), photos_urls=photos,
+                        description=str(it.get("description") or "")[:1000],
+                    ))
+        if added_page == 0:
+            # Fallback to direct href extraction
+            hrefs = list(dict.fromkeys(re.findall(r'href="(https://www\.properati\.com\.co/(?:detalle|proyecto)/[^"<> ?#]+)"', html)))
+            if not hrefs:
+                break
+            prices = re.findall(r'\$\s*([\d.,]{6,16})', html)
+            for idx, u in enumerate(hrefs):
+                lid = u.rstrip("/").split("/")[-1]
+                with seen_lock:
+                    if lid in seen:
+                        continue
+                    seen.add(lid)
+                added_page += 1
+                price_val = None
+                if idx < len(prices):
+                    try: price_val = float(re.sub(r"[^\d]", "", prices[idx]))
+                    except Exception: pass
+                out.append(_make_record(
+                    domain=domain, cc=cc, listing_id=lid, url=u,
+                    title=f"{task['cat']} {task['purpose']} - {city_fallback}",
+                    category=task["cat"], sub_type=task["seg"].split("/")[0],
+                    purpose="rent" if task["purpose"].lower() == "rent" else "sale",
+                    price_local=price_val, currency="COP", city=city_fallback,
+                ))
+        if added_page < 8:
+            break
+    return out
+
+
+# ==================== ADAPTER 35: WORTIMMO.LU (Luxembourg, JSON-LD ItemList + 76/page) ==================== #
+def build_wortimmo_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    modes = [
+        ("buy/apartment", "Residential", "Sale"),
+        ("buy/house", "Residential", "Sale"),
+        ("buy/building-plot", "Land", "Sale"),
+        ("buy/commercial-property", "Commercial", "Sale"),
+        ("buy/office", "Commercial", "Sale"),
+        ("buy/garage-parking", "Commercial", "Sale"),
+        ("rent/apartment", "Residential", "Rent"),
+        ("rent/house", "Residential", "Rent"),
+        ("rent/commercial-property", "Commercial", "Rent"),
+        ("rent/office", "Commercial", "Rent"),
+    ]
+    for seg, cat, purpose in modes:
+        for blk in range(0, 25):  # 25 blocks x 20 pages = 500 pages/category
+            tasks.append({"seg": seg, "cat": cat, "purpose": purpose, "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20})
+    return tasks
+
+
+def run_wortimmo_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9,fr;q=0.8"}
+    link_re = re.compile(r'href="(/en/(?:buy|rent)-([^"<> ?#]+)-id_(\d+))"')
+    for page in range(task["p_start"], task["p_end"] + 1):
+        url = f"https://www.wortimmo.lu/en/{task['seg']}?page={page}"
+        try:
+            resp = sess.get(url, headers=headers, timeout=12)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        matches = list(dict.fromkeys(link_re.findall(html)))
+        if not matches:
+            break
+        prices = re.findall(r'([\d\s.,]{3,12})\s*€', html)
+        new_in_page = 0
+        for idx, (lk, slug, lid) in enumerate(matches):
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            new_in_page += 1
+            parts = slug.split("-")
+            city_lbl = parts[-1].title() if parts else "Luxembourg"
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(re.sub(r"[^\d]", "", prices[idx]))
+                except Exception: pass
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.wortimmo.lu{lk}",
+                title=slug.replace("-", " ").title()[:180],
+                category=task["cat"], sub_type=task["seg"].split("/")[-1],
+                purpose="rent" if task["purpose"].lower() == "rent" else "sale",
+                price_local=price_val, currency="EUR", city=city_lbl,
+            ))
+        if new_in_page == 0 or len(matches) < 10:
+            break
+    return out
+
+
+# ==================== ADAPTER 36: NJUSKALO.HR (Croatia #1 portal, 40/page zero-DOM HTML) ==================== #
+def build_njuskalo_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    modes = [
+        ("prodaja-stanova", "Residential", "Sale"),
+        ("iznajmljivanje-stanova", "Residential", "Rent"),
+        ("prodaja-kuca", "Residential", "Sale"),
+        ("iznajmljivanje-kuca", "Residential", "Rent"),
+        ("prodaja-zemljista", "Land", "Sale"),
+        ("prodaja-poslovnih-prostora", "Commercial", "Sale"),
+        ("iznajmljivanje-poslovnih-prostora", "Commercial", "Rent"),
+        ("prodaja-garaza", "Commercial", "Sale"),
+    ]
+    for seg, cat, purpose in modes:
+        for blk in range(0, 40):  # 40 blocks x 25 pages = 1,000 pages/category
+            tasks.append({"seg": seg, "cat": cat, "purpose": purpose, "p_start": blk * 25 + 1, "p_end": (blk + 1) * 25})
+    return tasks
+
+
+def run_njuskalo_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "hr-HR,hr;q=0.9,en;q=0.8"}
+    link_re = re.compile(r'href="(/nekretnine/([^"<> ?#]+)-oglas-(\d+))"')
+    for page in range(task["p_start"], task["p_end"] + 1):
+        url = f"https://www.njuskalo.hr/{task['seg']}?page={page}"
+        try:
+            resp = sess.get(url, headers=headers, timeout=12)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        matches = list(dict.fromkeys(link_re.findall(html)))
+        if not matches:
+            break
+        prices = re.findall(r'([\d.]{3,12})\s*€', html)
+        new_in_page = 0
+        for idx, (lk, slug, lid) in enumerate(matches):
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            new_in_page += 1
+            m_area = re.search(r'(\d+(?:\.\d+)?)\s*-?\s*m2', slug, re.I)
+            area_sqm = float(m_area.group(1)) if m_area else None
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(re.sub(r"[^\d]", "", prices[idx]))
+                except Exception: pass
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.njuskalo.hr{lk}",
+                title=slug.replace("-", " ").title()[:180],
+                category=task["cat"], sub_type=task["seg"],
+                purpose="rent" if task["purpose"].lower() == "rent" else "sale",
+                price_local=price_val, currency="EUR",
+                area_sqm=area_sqm, city="Croatia",
+            ))
+        if new_in_page == 0 or len(matches) < 10:
+            break
+    return out
+
+
+# ==================== ADAPTER 37: BEYTIC.COM (Algeria, 20/page zero-DOM HTML) ==================== #
+def build_beytic_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    for blk in range(0, 60):  # 60 blocks x 20 pages = 1,200 pages
+        tasks.append({"p_start": blk * 20 + 1, "p_end": (blk + 1) * 20})
+    return tasks
+
+
+def run_beytic_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "fr-DZ,fr;q=0.9,en;q=0.8"}
+    link_re = re.compile(r'href="(/annonces-immobilieres/(\d+)-([^"<> ?#]+))"')
+    for page in range(task["p_start"], task["p_end"] + 1):
+        url = f"https://www.beytic.com/annonces-immobilieres/?page={page}"
+        try:
+            resp = sess.get(url, headers=headers, timeout=12)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        matches = list(dict.fromkeys(link_re.findall(html)))
+        if not matches:
+            break
+        prices = re.findall(r'([\d\s.,]{2,12})\s*(?:DA|DZD|Millions|Milliards)', html, re.I)
+        new_in_page = 0
+        for idx, (lk, lid, slug) in enumerate(matches):
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            new_in_page += 1
+            purpose = "rent" if slug.startswith("location") else "sale"
+            cat = "Land" if "terrain" in slug else ("Commercial" if any(k in slug for k in ("local", "bureau", "hangar")) else "Residential")
+            parts = slug.split("-")
+            city_lbl = parts[-1].title() if len(parts) >= 2 else "Algeria"
+            neigh = parts[-2].title() if len(parts) >= 3 else ""
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(re.sub(r"[^\d]", "", prices[idx]))
+                except Exception: pass
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.beytic.com{lk}",
+                title=slug.replace("-", " ").title()[:180],
+                category=cat, purpose=purpose,
+                price_local=price_val, currency="DZD",
+                city=city_lbl, neighborhood=neigh,
+            ))
+        if new_in_page == 0 or len(matches) < 8:
+            break
+    return out
+
+
 def _flush_v5_shard_bg(
     db_path: Path, work_dir: Path, domain: str, cc: str, shard_index: int,
     shard_prefix: str, rclone_dest: str, ckpt_filename: str, totals_filename: str,
@@ -2987,6 +3302,7 @@ def main() -> None:
             "reality_sk", "mubawab", "etuovi",
             "boligsiden", "gumtree", "ss_lv", "immoweb", "index_hr",
             "dotproperty_ph", "boligportal",
+            "properati_co", "wortimmo", "njuskalo", "beytic",
         ],
     )
     parser.add_argument("--domain", required=True)
@@ -3129,6 +3445,18 @@ def main() -> None:
     elif args.adapter == "boligportal":
         all_tasks = build_boligportal_tasks()
         runner_fn = run_boligportal_task
+    elif args.adapter == "properati_co":
+        all_tasks = build_properati_co_tasks()
+        runner_fn = run_properati_co_task
+    elif args.adapter == "wortimmo":
+        all_tasks = build_wortimmo_tasks()
+        runner_fn = run_wortimmo_task
+    elif args.adapter == "njuskalo":
+        all_tasks = build_njuskalo_tasks()
+        runner_fn = run_njuskalo_task
+    elif args.adapter == "beytic":
+        all_tasks = build_beytic_tasks()
+        runner_fn = run_beytic_task
     else:
         all_tasks = build_mudah_tasks()
         runner_fn = run_mudah_task
