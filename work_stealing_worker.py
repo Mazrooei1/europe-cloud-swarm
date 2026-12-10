@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
 
 import universal_api_worker_v5 as v5
+from universal_cloud_worker_v3 import fetch_url as v3_fetch_url, extract_v3_record
 
 logging.basicConfig(
     level=logging.INFO,
@@ -31,7 +32,42 @@ logging.basicConfig(
 )
 logger = logging.getLogger("work_stealer")
 
+
+def run_detail_enrich_task(
+    domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock
+) -> List[Dict[str, Any]]:
+    """Enrich a batch of 50 discovered listing URLs with full detail-page fields (E.164 phone, agent, desc, beds, baths, area, photos)."""
+    out: List[Dict[str, Any]] = []
+    urls = task.get("urls") or []
+    consec_block = 0
+    for u in urls:
+        with seen_lock:
+            if u in seen:
+                continue
+            seen.add(u)
+        res = v3_fetch_url(u, timeout=8, max_retries=1)
+        if res and res[0] == 429:
+            time.sleep(0.8)
+            res = v3_fetch_url(u, timeout=10, max_retries=1)
+        if not res:
+            continue
+        code, html = res
+        if code in (403, 429):
+            consec_block += 1
+            if consec_block >= 8:
+                break
+            continue
+        if code != 200 or not html:
+            continue
+        consec_block = 0
+        rec = extract_v3_record(u, html, domain, cc)
+        if rec:
+            out.append(rec)
+    return out
+
+
 ADAPTER_RUNNERS = {
+    "detail_enrich": run_detail_enrich_task,
     "boligsiden": v5.run_boligsiden_task,
     "immoweb": v5.run_immoweb_task,
     "ss_lv": v5.run_ss_lv_task,
@@ -100,7 +136,8 @@ def flush_domain_shard(
         extra_meta={"country_code": cc, "engine": "v5.2_work_stealing", "shard_name": shard_name, "contacts_cross_referenced": xref, "quality_scorecard": scorecard},
     )
     rows = summary["total_listings"]
-    remote_dest = f"gdrive:Global_Cloud_Swarm_Exports/portals_v4/{domain}/{shard_name}"
+    folder = os.environ.get("WS_DEST_FOLDER", "portals_v4").strip() or "portals_v4"
+    remote_dest = f"gdrive:Global_Cloud_Swarm_Exports/{folder}/{domain}/{shard_name}"
     v5.rclone_cmd(["copy", "--checksum", "--transfers", "4", str(shard_dir), remote_dest], check=False, retries=2)
     logger.info(
         "[lane=%d][%s] Uploaded %s: %d rows | verdict=%s | acc=%.1f%%",

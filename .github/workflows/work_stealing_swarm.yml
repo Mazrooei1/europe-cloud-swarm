@@ -15,6 +15,10 @@ on:
         description: 'HTTP/2 threads per lane (default 8)'
         required: false
         default: '8'
+      dest_folder:
+        description: 'Google Drive target folder under Global_Cloud_Swarm_Exports (default portals_v4)'
+        required: false
+        default: 'portals_v4'
 
 jobs:
   build_ws_matrix:
@@ -64,6 +68,7 @@ jobs:
       - name: Run Dynamic Work-Stealing Worker
         env:
           QUEUE_TOKEN: ${{ secrets.QUEUE_TOKEN }}
+          WS_DEST_FOLDER: ${{ github.event.inputs.dest_folder || 'portals_v4' }}
         run: |
           MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
           W="${{ github.event.inputs.workers || '8' }}"
