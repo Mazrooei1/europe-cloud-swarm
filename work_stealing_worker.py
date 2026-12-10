@@ -136,12 +136,13 @@ def flush_domain_shard(
         extra_meta={"country_code": cc, "engine": "v5.2_work_stealing", "shard_name": shard_name, "contacts_cross_referenced": xref, "quality_scorecard": scorecard},
     )
     rows = summary["total_listings"]
+    phone_cov = scorecard.get("column_coverage_pct", {}).get("agent_phone", 0.0)
     folder = os.environ.get("WS_DEST_FOLDER", "portals_v4").strip() or "portals_v4"
     remote_dest = f"gdrive:Global_Cloud_Swarm_Exports/{folder}/{domain}/{shard_name}"
     v5.rclone_cmd(["copy", "--checksum", "--transfers", "4", str(shard_dir), remote_dest], check=False, retries=2)
     logger.info(
-        "[lane=%d][%s] Uploaded %s: %d rows | verdict=%s | acc=%.1f%%",
-        lane_id, domain, shard_name, rows, scorecard["verdict"], scorecard["available_field_accuracy_pct"],
+        "[lane=%d][%s] Uploaded %s: %d rows | verdict=%s | acc=%.1f%% | e164_phone_cov=%.1f%%",
+        lane_id, domain, shard_name, rows, scorecard["verdict"], scorecard["available_field_accuracy_pct"], phone_cov,
     )
     # Clean local files immediately to keep container disk/RAM tiny
     import shutil
@@ -160,6 +161,7 @@ def main() -> None:
     parser.add_argument("--flush-every", type=int, default=5000)
     parser.add_argument("--max-minutes", type=int, default=290)
     parser.add_argument("--jitter", type=float, default=0.05)
+    parser.add_argument("--min-phone-pct", type=float, default=85.0, help="Mandatory E.164 phone coverage gate %% (0 to disable)")
     args = parser.parse_args()
 
     v5._REQUEST_JITTER_SEC = max(0.0, float(args.jitter))
@@ -175,17 +177,21 @@ def main() -> None:
     buf_by_dom: Dict[str, List[Dict[str, Any]]] = {}
     cc_by_dom: Dict[str, str] = {}
     shard_idx_by_dom: Dict[str, int] = {}
+    phone_stats: Dict[str, List[int]] = {}  # domain -> [total_recs, phone_filled]
+    aborted_domains: Set[str] = set()
     total_rows = 0
     total_slices = 0
 
-    logger.info("[%s] Starting work-stealing loop (queue=%s, workers=%d, lease=%d, budget=%dm)",
-                worker_id, args.queue_url, args.workers, args.lease_batch, args.max_minutes)
+    logger.info("[%s] Starting work-stealing loop (queue=%s, workers=%d, lease=%d, min_phone=%.0f%%, budget=%dm)",
+                worker_id, args.queue_url, args.workers, args.lease_batch, args.min_phone_pct, args.max_minutes)
 
-    def run_one(item: Dict[str, Any]) -> Tuple[int, str, str, List[Dict[str, Any]]]:
+    def run_one(item: Dict[str, Any]) -> Tuple[int, str, str, Any]:
         tid = int(item["id"])
         adapter = item["adapter"]
         dom = item["domain"]
         cc = item["cc"]
+        if dom in aborted_domains:
+            return tid, dom, cc, []
         fn = ADAPTER_RUNNERS.get(adapter)
         if not fn:
             return tid, dom, cc, None
@@ -220,6 +226,21 @@ def main() -> None:
                 acks.append({"id": tid, "rows": len(recs)})
                 total_slices += 1
                 if recs:
+                    st = phone_stats.setdefault(dom, [0, 0])
+                    st[0] += len(recs)
+                    st[1] += sum(1 for r in recs if r.get("agent_phone"))
+                    if args.min_phone_pct > 0 and st[0] >= 25 and dom not in aborted_domains:
+                        pct = (st[1] / st[0]) * 100.0
+                        if pct < args.min_phone_pct:
+                            aborted_domains.add(dom)
+                            logger.warning(
+                                "[%s] ABORT_LOW_PHONE %s: %.1f%% E.164 phone (< %.0f%% mandatory gate over %d recs) -> skipping further slices!",
+                                worker_id, dom, pct, args.min_phone_pct, st[0],
+                            )
+                            buf_by_dom.pop(dom, None)
+                            continue
+                    if dom in aborted_domains:
+                        continue
                     cc_by_dom[dom] = cc
                     buf = buf_by_dom.setdefault(dom, [])
                     buf.extend(recs)
@@ -234,13 +255,24 @@ def main() -> None:
             except Exception as e:
                 logger.warning("[%s] ACK error: %s", worker_id, e)
 
-    # Final flush of remaining buffers
+    # Final flush of remaining buffers (still enforcing mandatory E.164 phone gate)
     for dom, buf in buf_by_dom.items():
-        if buf:
-            sidx = shard_idx_by_dom.get(dom, 0) + 1
-            shard_idx_by_dom[dom] = sidx
-            total_rows += flush_domain_shard(work_dir, args.lane_id, dom, cc_by_dom.get(dom, "US"), sidx, buf)
-            buf.clear()
+        if not buf or dom in aborted_domains:
+            continue
+        if args.min_phone_pct > 0:
+            p_cnt = sum(1 for r in buf if r.get("agent_phone"))
+            p_pct = (p_cnt / len(buf)) * 100.0
+            if p_pct < args.min_phone_pct:
+                logger.warning(
+                    "[%s] ABORT_LOW_PHONE (final flush) %s: %.1f%% E.164 phone (< %.0f%% over %d recs) -> discarded, 0 uploaded!",
+                    worker_id, dom, p_pct, args.min_phone_pct, len(buf),
+                )
+                buf.clear()
+                continue
+        sidx = shard_idx_by_dom.get(dom, 0) + 1
+        shard_idx_by_dom[dom] = sidx
+        total_rows += flush_domain_shard(work_dir, args.lane_id, dom, cc_by_dom.get(dom, "US"), sidx, buf)
+        buf.clear()
 
     elapsed_m = (time.time() - start_ts) / 60.0
     logger.info("[%s] Finished work-stealing session: slices=%d | rows=%d | elapsed=%.1fm",

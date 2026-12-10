@@ -19,6 +19,10 @@ on:
         description: 'Google Drive target folder under Global_Cloud_Swarm_Exports (default portals_v4)'
         required: false
         default: 'portals_v4'
+      min_phone_pct:
+        description: 'Mandatory E.164 phone coverage gate %% (default 85)'
+        required: false
+        default: '85'
 
 jobs:
   build_ws_matrix:
@@ -79,4 +83,5 @@ jobs:
             --lease-batch 8 \
             --flush-every 5000 \
             --max-minutes "$MAX_M" \
+            --min-phone-pct "${{ github.event.inputs.min_phone_pct || '85' }}" \
             --jitter 0.05
