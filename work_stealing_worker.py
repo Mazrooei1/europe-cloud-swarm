@@ -20,7 +20,7 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 import universal_api_worker_v5 as v5
 from universal_cloud_worker_v3 import fetch_url as v3_fetch_url, extract_v3_record
@@ -136,13 +136,15 @@ def flush_domain_shard(
         extra_meta={"country_code": cc, "engine": "v5.2_work_stealing", "shard_name": shard_name, "contacts_cross_referenced": xref, "quality_scorecard": scorecard},
     )
     rows = summary["total_listings"]
-    phone_cov = scorecard.get("column_coverage_pct", {}).get("agent_phone", 0.0)
+    phone_vals = [str(r.get("agent_phone")) for r in records if r.get("agent_phone")]
+    phone_cov = (len(phone_vals) / max(len(records), 1)) * 100.0
+    uniq_phones = len(set(phone_vals))
     folder = os.environ.get("WS_DEST_FOLDER", "portals_v4").strip() or "portals_v4"
     remote_dest = f"gdrive:Global_Cloud_Swarm_Exports/{folder}/{domain}/{shard_name}"
     v5.rclone_cmd(["copy", "--checksum", "--transfers", "4", str(shard_dir), remote_dest], check=False, retries=2)
     logger.info(
-        "[lane=%d][%s] Uploaded %s: %d rows | verdict=%s | acc=%.1f%% | e164_phone_cov=%.1f%%",
-        lane_id, domain, shard_name, rows, scorecard["verdict"], scorecard["available_field_accuracy_pct"], phone_cov,
+        "[lane=%d][%s] Uploaded %s: %d rows | verdict=%s | acc=%.1f%% | e164_phone_cov=%.1f%% (uniq=%d)",
+        lane_id, domain, shard_name, rows, scorecard["verdict"], scorecard["available_field_accuracy_pct"], phone_cov, uniq_phones,
     )
     # Clean local files immediately to keep container disk/RAM tiny
     import shutil
@@ -178,9 +180,27 @@ def main() -> None:
     cc_by_dom: Dict[str, str] = {}
     shard_idx_by_dom: Dict[str, int] = {}
     phone_stats: Dict[str, List[int]] = {}  # domain -> [total_recs, phone_filled]
+    phone_counts: Dict[str, Dict[str, int]] = {}  # domain -> {phone: count}
     aborted_domains: Set[str] = set()
     total_rows = 0
     total_slices = 0
+
+    def check_phone_gate(dom: str, total_n: int, filled_n: int, counts: Dict[str, int]) -> Optional[str]:
+        if args.min_phone_pct <= 0 or total_n <= 0:
+            return None
+        pct = (filled_n / total_n) * 100.0
+        if pct < args.min_phone_pct:
+            return f"ABORT_LOW_PHONE {dom}: {pct:.1f}% E.164 phone (< {args.min_phone_pct:.0f}% mandatory gate over {total_n} recs)"
+        if filled_n >= 15 and counts:
+            top_ph, top_cnt = max(counts.items(), key=lambda kv: kv[1])
+            top_share = (top_cnt / filled_n) * 100.0
+            uniq_ratio = (len(counts) / filled_n) * 100.0
+            if top_share > 30.0 or uniq_ratio < 15.0:
+                return (
+                    f"ABORT_DUPLICATE_FOOTER_PHONE {dom}: top phone {top_ph} repeats on "
+                    f"{top_share:.1f}% of recs (uniq={len(counts)}/{filled_n} = {uniq_ratio:.1f}%)"
+                )
+        return None
 
     logger.info("[%s] Starting work-stealing loop (queue=%s, workers=%d, lease=%d, min_phone=%.0f%%, budget=%dm)",
                 worker_id, args.queue_url, args.workers, args.lease_batch, args.min_phone_pct, args.max_minutes)
@@ -227,16 +247,19 @@ def main() -> None:
                 total_slices += 1
                 if recs:
                     st = phone_stats.setdefault(dom, [0, 0])
+                    pc = phone_counts.setdefault(dom, {})
                     st[0] += len(recs)
-                    st[1] += sum(1 for r in recs if r.get("agent_phone"))
+                    for r in recs:
+                        ph = r.get("agent_phone")
+                        if ph:
+                            st[1] += 1
+                            s_ph = str(ph)
+                            pc[s_ph] = pc.get(s_ph, 0) + 1
                     if args.min_phone_pct > 0 and st[0] >= 25 and dom not in aborted_domains:
-                        pct = (st[1] / st[0]) * 100.0
-                        if pct < args.min_phone_pct:
+                        reason = check_phone_gate(dom, st[0], st[1], pc)
+                        if reason:
                             aborted_domains.add(dom)
-                            logger.warning(
-                                "[%s] ABORT_LOW_PHONE %s: %.1f%% E.164 phone (< %.0f%% mandatory gate over %d recs) -> skipping further slices!",
-                                worker_id, dom, pct, args.min_phone_pct, st[0],
-                            )
+                            logger.warning("[%s] %s -> skipping further slices!", worker_id, reason)
                             buf_by_dom.pop(dom, None)
                             continue
                     if dom in aborted_domains:
@@ -255,18 +278,22 @@ def main() -> None:
             except Exception as e:
                 logger.warning("[%s] ACK error: %s", worker_id, e)
 
-    # Final flush of remaining buffers (still enforcing mandatory E.164 phone gate)
+    # Final flush of remaining buffers (still enforcing mandatory E.164 & distinct-phone gate)
     for dom, buf in buf_by_dom.items():
         if not buf or dom in aborted_domains:
             continue
         if args.min_phone_pct > 0:
-            p_cnt = sum(1 for r in buf if r.get("agent_phone"))
-            p_pct = (p_cnt / len(buf)) * 100.0
-            if p_pct < args.min_phone_pct:
-                logger.warning(
-                    "[%s] ABORT_LOW_PHONE (final flush) %s: %.1f%% E.164 phone (< %.0f%% over %d recs) -> discarded, 0 uploaded!",
-                    worker_id, dom, p_pct, args.min_phone_pct, len(buf),
-                )
+            f_counts: Dict[str, int] = {}
+            p_cnt = 0
+            for r in buf:
+                ph = r.get("agent_phone")
+                if ph:
+                    p_cnt += 1
+                    s_ph = str(ph)
+                    f_counts[s_ph] = f_counts.get(s_ph, 0) + 1
+            reason = check_phone_gate(dom, len(buf), p_cnt, f_counts)
+            if reason:
+                logger.warning("[%s] (final flush) %s -> discarded, 0 uploaded!", worker_id, reason)
                 buf.clear()
                 continue
         sidx = shard_idx_by_dom.get(dom, 0) + 1
