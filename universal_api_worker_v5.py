@@ -2355,28 +2355,51 @@ def run_boligsiden_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[st
                 seen.add(lid)
             addr = c.get("address") or {}
             city = addr.get("cityName") or (addr.get("municipality") or {}).get("name") or "Denmark"
+            state = (addr.get("municipality") or {}).get("name") or ""
+            postal = str(addr.get("zipCode") or "")
             road = addr.get("roadName") or ""
             hno = addr.get("houseNumber") or ""
-            title = c.get("descriptionTitle") or f"{road} {hno}, {city}".strip(", ")
+            full_addr = ", ".join(x for x in (f"{road} {hno}".strip(), f"{postal} {city}".strip()) if x)
+            title = c.get("descriptionTitle") or full_addr or f"Boligsiden {lid}"
             slug = c.get("slug") or lid
-            coords = c.get("coordinates") or {}
-            price_val = None
-            if isinstance(c.get("priceCash"), (int, float)) and c["priceCash"] > 0:
-                price_val = float(c["priceCash"])
-            area_val = None
-            if isinstance(c.get("housingArea"), (int, float)) and c["housingArea"] > 0:
-                area_val = float(c["housingArea"])
+            coords = c.get("coordinates") or addr.get("coordinates") or {}
+            price_val = float(c["priceCash"]) if isinstance(c.get("priceCash"), (int, float)) and c["priceCash"] > 0 else None
+            area_val = float(c["housingArea"]) if isinstance(c.get("housingArea"), (int, float)) and c["housingArea"] > 0 else None
             rooms = c.get("numberOfRooms")
+            baths = c.get("numberOfBathrooms") or c.get("numberOfToilets")
+            realtor = c.get("realtor") or {}
+            r_contact = realtor.get("contactInformation") or {}
+            raw_phone = str(r_contact.get("phone") or "").strip()
+            e164_phone = ""
+            if raw_phone:
+                digits = re.sub(r"[^\d+]", "", raw_phone)
+                if digits.startswith("+"):
+                    e164_phone = digits
+                elif len(digits) == 8:
+                    e164_phone = f"+45{digits}"
+                elif len(digits) >= 9:
+                    e164_phone = f"+{digits}"
+            brokerage = str(realtor.get("name") or "").strip()
+            photos: List[str] = []
+            for img in (c.get("images") or [])[:10]:
+                srcs = img.get("imageSources") or []
+                if srcs and isinstance(srcs[-1], dict) and srcs[-1].get("url"):
+                    photos.append(srcs[-1]["url"])
             out.append(_make_record(
                 domain=domain, cc=cc, listing_id=lid,
                 url=f"https://www.boligsiden.dk/addresses/{slug}",
-                title=str(title)[:150],
-                category=cat, purpose="Sale",
+                title=str(title)[:200],
+                category=cat, sub_type=str(c.get("addressType") or task["ptype"]),
+                purpose="sale",
                 price_local=price_val, currency="DKK",
                 area_sqm=area_val,
                 bedrooms=int(rooms) if isinstance(rooms, (int, float)) else None,
-                city=str(city),
+                bathrooms=float(baths) if isinstance(baths, (int, float)) else None,
+                city=str(city), state=str(state), postal=postal, full_address=full_addr,
                 lat=coords.get("lat"), lon=coords.get("lon"),
+                photos_count=len(c.get("images") or []), photos_urls=photos,
+                brokerage_name=brokerage, agent_phone=e164_phone,
+                description=str(c.get("descriptionBody") or "")[:1500],
             ))
         if len(cases) < 50:
             break
@@ -2439,6 +2462,11 @@ def run_gumtree_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str],
                 seen.add(lid)
             parts = [p for p in lk.strip("/").split("/") if p]
             slug = parts[-2].replace("-", " ").title() if len(parts) >= 3 else f"Gumtree {lid}"
+            sub_t = parts[1].replace("-", " ").title() if len(parts) >= 2 else task["cslug"]
+            m_bed = re.search(r'\b(\d{1,2})\s*(?:bed|bedroom|br)\b', slug, re.I)
+            beds = int(m_bed.group(1)) if m_bed else None
+            m_sq = re.search(r'\b(\d{2,5})\s*(?:sq\s*m|sqm|m2)\b', slug, re.I)
+            area_sqm = float(m_sq.group(1)) if m_sq else None
             price_val = None
             if idx < len(prices):
                 try: price_val = float(prices[idx].replace(",", ""))
@@ -2447,9 +2475,11 @@ def run_gumtree_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str],
             out.append(_make_record(
                 domain=domain, cc=cc, listing_id=lid,
                 url=f"https://www.gumtree.com{lk}",
-                title=slug[:140],
-                category=task["cat"], purpose=task["purpose"],
-                price_local=price_val, currency="GBP", city=city_lbl,
+                title=slug[:180],
+                category=task["cat"], sub_type=sub_t,
+                purpose="rent" if task["purpose"].lower() == "rent" else "sale",
+                price_local=price_val, currency="GBP",
+                bedrooms=beds, area_sqm=area_sqm, city=city_lbl,
             ))
         if len(links) < 12:
             break
@@ -2484,6 +2514,7 @@ def run_ss_lv_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], s
     sess = get_api_session()
     headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9"}
     base = f"https://www.ss.lv/en/real-estate/{task['cslug']}/{task['reg']}/{task['trans']}"
+    city_lbl = task["reg"].replace("-and-reg", "").replace("-", " ").title()
     for page in range(1, 55):
         url = f"{base}/page{page}.html" if page > 1 else f"{base}/"
         try:
@@ -2493,33 +2524,58 @@ def run_ss_lv_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], s
             html = resp.text
         except Exception:
             break
-        links = list(dict.fromkeys(re.findall(r'href="(/msg/en/real-estate/[^"<>?#]+\.html)"', html)))
-        if not links:
+        rows = re.findall(r'<tr id="tr_\d+"[^>]*>(.*?)</tr>', html, re.S)
+        if not rows:
             break
-        prices = re.findall(r'([\d,]{2,10})\s*€', html)
         new_in_page = 0
-        for idx, lk in enumerate(links):
+        for row_html in rows:
+            m_lk = re.search(r'href="(/msg/en/real-estate/[^"<>?#]+\.html)"', row_html)
+            if not m_lk:
+                continue
+            lk = m_lk.group(1)
             lid = lk.rstrip("/").split("/")[-1].replace(".html", "")
             with seen_lock:
                 if lid in seen:
                     continue
                 seen.add(lid)
             new_in_page += 1
-            parts = [p for p in lk.strip("/").split("/") if p]
-            neigh = parts[-2].replace("-", " ").title() if len(parts) >= 2 else ""
-            city_lbl = task["reg"].replace("-and-reg", "").replace("-", " ").title()
+            tds = [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", t)).strip() for t in re.findall(r"<td[^>]*>(.*?)</td>", row_html, re.S)]
+            title = tds[2] if len(tds) > 2 and tds[2] else f"{task['cat']} {task['purpose']} - {city_lbl}"
+            addr_cell = tds[3] if len(tds) > 3 else ""
+            neigh = addr_cell.split()[0] if addr_cell else ""
+            beds = None
+            area_sqm = None
+            if task["cslug"] in ("flats", "homes-summer-residences") and len(tds) >= 6:
+                if re.fullmatch(r"\d{1,2}", tds[4]):
+                    beds = int(tds[4])
+                m_area = re.search(r"(\d+(?:\.\d+)?)", tds[5])
+                if m_area:
+                    try: area_sqm = float(m_area.group(1))
+                    except Exception: pass
+            elif len(tds) >= 5:
+                m_area = re.search(r"(\d+(?:\.\d+)?)", tds[4])
+                if m_area:
+                    try: area_sqm = float(m_area.group(1))
+                    except Exception: pass
             price_val = None
-            if idx < len(prices):
-                try: price_val = float(prices[idx].replace(",", ""))
-                except Exception: pass
+            if tds:
+                m_pr = re.search(r"([\d,]{2,12})\s*€", tds[-1])
+                if m_pr:
+                    try: price_val = float(m_pr.group(1).replace(",", ""))
+                    except Exception: pass
+            imgs = re.findall(r'<img[^>]+src="(https?://[^"]+)"', row_html)
             out.append(_make_record(
                 domain=domain, cc=cc, listing_id=lid,
                 url=f"https://www.ss.lv{lk}",
-                title=f"{task['cat']} {task['purpose']} - {city_lbl} {neigh}".strip(),
-                category=task["cat"], purpose=task["purpose"],
-                price_local=price_val, currency="EUR", city=city_lbl, neighborhood=neigh,
+                title=title[:200],
+                category=task["cat"], sub_type=task["cslug"],
+                purpose="rent" if task["trans"] == "hand_over" else "sale",
+                price_local=price_val, currency="EUR",
+                bedrooms=beds, area_sqm=area_sqm,
+                city=city_lbl, neighborhood=neigh, full_address=addr_cell,
+                photos_count=len(imgs), photos_urls=imgs,
             ))
-        if new_in_page == 0 or len(links) < 10:
+        if new_in_page == 0 or len(rows) < 10:
             break
     return out
 
@@ -2551,41 +2607,82 @@ def build_immoweb_tasks() -> List[Dict[str, Any]]:
 
 
 def run_immoweb_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    import html as hlib
     out: List[Dict[str, Any]] = []
     sess = get_api_session()
     headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9,fr;q=0.8"}
-    link_re = re.compile(r'https://www\.immoweb\.be/en/classified/([^/"\'<> ?#]+)/([^/"\'<> ?#]+)/([^/"\'<> ?#]+)/(\d{4})/(\d{6,10})')
+    card_re = re.compile(r":classified='([^']+)'")
     for page in range(task["p_start"], task["p_end"] + 1):
         url = f"https://www.immoweb.be/en/search/{task['ptype']}/{task['trans']}/{task['prov']}/province?countries=BE&page={page}"
         try:
             resp = sess.get(url, headers=headers, timeout=14)
             if resp.status_code != 200:
                 break
-            html = resp.text
+            raw_html = resp.text
         except Exception:
             break
-        matches = list(dict.fromkeys(link_re.findall(html)))
-        if not matches:
+        cards = card_re.findall(raw_html)
+        if not cards:
             break
-        prices = re.findall(r'&quot;mainValue&quot;\s*:\s*(\d{3,10})', html)
-        for idx, (pt, tr, city_slug, zipcode, lid) in enumerate(matches):
+        new_in_page = 0
+        for raw_card in cards:
+            try:
+                obj = json.loads(hlib.unescape(raw_card))
+            except Exception:
+                continue
+            lid = str(obj.get("id") or "")
+            if not lid:
+                continue
             with seen_lock:
                 if lid in seen:
                     continue
                 seen.add(lid)
-            price_val = None
-            if idx < len(prices):
-                try: price_val = float(prices[idx])
-                except Exception: pass
-            city_lbl = city_slug.replace("-", " ").title()
+            new_in_page += 1
+            prop = obj.get("property") or {}
+            loc = prop.get("location") or {}
+            pr = obj.get("price") or {}
+            tr_obj = obj.get("transaction") or {}
+            sale_o = tr_obj.get("sale") or {}
+            rent_o = tr_obj.get("rental") or {}
+            price_raw = pr.get("mainValue") or sale_o.get("price") or rent_o.get("monthlyRentalPrice")
+            price_val = float(price_raw) if isinstance(price_raw, (int, float)) and price_raw > 0 else None
+            area_raw = prop.get("netHabitableSurface") or (prop.get("land") or {}).get("surface")
+            area_val = float(area_raw) if isinstance(area_raw, (int, float)) and area_raw > 0 else None
+            beds = prop.get("bedroomCount")
+            baths = prop.get("bathroomCount")
+            subtype = str(prop.get("subtype") or prop.get("type") or "").lower().replace("_", "-")
+            city_lbl = str(loc.get("locality") or loc.get("district") or task["prov"].replace("-", " ").title())
+            postal = str(loc.get("postalCode") or "")
+            state = str(loc.get("province") or loc.get("region") or "")
+            street = " ".join(x for x in (str(loc.get("street") or ""), str(loc.get("number") or "")) if x).strip()
+            full_addr = ", ".join(x for x in (street, f"{postal} {city_lbl}".strip(), state) if x)
+            slug_city = re.sub(r"[^a-z0-9]+", "-", city_lbl.lower()).strip("-") or "belgium"
+            canonical = f"https://www.immoweb.be/en/classified/{subtype or 'property'}/{task['trans']}/{slug_city}/{postal or '1000'}/{lid}"
+            title = prop.get("title") or f"{subtype.replace('-', ' ').title() or task['cat']} {task['purpose']} - {city_lbl} ({postal})"
+            pics = (obj.get("media") or {}).get("pictures") or []
+            photo_urls = [p.get("largeUrl") or p.get("mediumUrl") or p.get("smallUrl") for p in pics[:10] if isinstance(p, dict)]
+            photo_urls = [u for u in photo_urls if u]
+            brokerage = str(obj.get("customerName") or "").strip()
+            ag_obj = obj.get("agent")
+            agent_name = str(ag_obj.get("name") or "") if isinstance(ag_obj, dict) else ""
+            pub = obj.get("publication") or {}
             out.append(_make_record(
                 domain=domain, cc=cc, listing_id=lid,
-                url=f"https://www.immoweb.be/en/classified/{pt}/{tr}/{city_slug}/{zipcode}/{lid}",
-                title=f"{pt.replace('-', ' ').title()} {task['purpose']} - {city_lbl} ({zipcode})",
-                category=task["cat"], purpose=task["purpose"],
-                price_local=price_val, currency="EUR", city=city_lbl,
+                url=canonical,
+                title=str(title)[:200],
+                category=task["cat"], sub_type=subtype,
+                purpose="rent" if task["trans"] == "for-rent" else "sale",
+                price_local=price_val, currency="EUR",
+                bedrooms=int(beds) if isinstance(beds, (int, float)) else None,
+                bathrooms=float(baths) if isinstance(baths, (int, float)) else None,
+                area_sqm=area_val,
+                city=city_lbl, state=state, postal=postal, full_address=full_addr,
+                lat=loc.get("latitude"), lon=loc.get("longitude"),
+                photos_count=len(pics), photos_urls=photo_urls,
+                brokerage_name=brokerage, agent_name=agent_name,
+                date_posted=str(pub.get("creationDate") or ""),
             ))
-        if len(matches) < 15:
+        if new_in_page == 0 or len(cards) < 15:
             break
     return out
 
@@ -2635,6 +2732,11 @@ def run_index_hr_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str]
                 if lid in seen:
                     continue
                 seen.add(lid)
+            title_s = slug.replace("-", " ").title()
+            m_area = re.search(r'\b(\d{2,4})\s*m2\b', slug, re.I)
+            area_sqm = float(m_area.group(1)) if m_area else None
+            m_rooms = re.search(r'\b(\d)\s*(?:sobni|soban|s-db)\b', slug, re.I)
+            beds = int(m_rooms.group(1)) if m_rooms else None
             price_val = None
             if idx < len(prices):
                 try: price_val = float(re.sub(r"[^\d]", "", prices[idx]))
@@ -2642,9 +2744,11 @@ def run_index_hr_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str]
             out.append(_make_record(
                 domain=domain, cc=cc, listing_id=lid,
                 url=f"https://www.index.hr{lk}",
-                title=slug.replace("-", " ").title()[:140] or f"Index.hr {lid}",
-                category=task["cat"], purpose=task["purpose"],
-                price_local=price_val, currency="EUR", city="Croatia",
+                title=title_s[:180] or f"Index.hr {lid}",
+                category=task["cat"], sub_type=task["seg"],
+                purpose="rent" if task["purpose"].lower() == "rent" else "sale",
+                price_local=price_val, currency="EUR",
+                bedrooms=beds, area_sqm=area_sqm, city="Croatia",
             ))
         if len(matches) < 10:
             break
