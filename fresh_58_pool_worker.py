@@ -22,29 +22,19 @@ logging.basicConfig(
 logger = logging.getLogger("fresh_58_rollover")
 
 # Tuple: (engine, adapter, domain, cc, capacity, workers, slice_budget_min, jitter)
+# Sequential one-portal-at-a-time rich-field re-run (all 124 Hetzner lanes focus on Portal #1, then #2, ...)
 HETZNER_FRESH_QUEUE: List[Tuple[str, str, str, str, int, int, int, float]] = [
-    # --- 5 Hetzner-verified v5 zero-DOM / JSON API fresh portals (1.86M cap, <70MB RAM/lane) ---
-    ("v5", "gumtree",    "gumtree.com",    "GB", 1200000, 8, 90, 0.10),
-    ("v5", "immoweb",    "immoweb.be",     "BE",  160000, 8, 60, 0.10),
-    ("v5", "boligsiden", "boligsiden.dk",  "DK",  180000, 8, 50, 0.05),
-    ("v5", "ss_lv",      "ss.lv",          "LV",  180000, 8, 50, 0.05),
-    ("v5", "index_hr",   "index.hr",       "HR",  135000, 8, 50, 0.05),
-    # --- Remaining Hetzner-verified fresh v4.5 portals ---
-    ("v4", "v4",         "wortimmo.lu",    "LU",  243000, 8, 35, 0.0),
-    ("v4", "v4",         "gallito.com.uy", "UY",  105000, 8, 35, 0.0),
-    ("v4", "v4",         "beytic.com",     "DZ",   71250, 8, 30, 0.0),
-    ("v4", "v4",         "immonet.at",     "AT",   60000, 8, 30, 0.0),
+    ("v5", "boligsiden", "boligsiden.dk", "DK",  180000, 8, 45, 0.05),
+    ("v5", "immoweb",    "immoweb.be",    "BE",  160000, 8, 55, 0.08),
+    ("v5", "ss_lv",      "ss.lv",         "LV",  180000, 8, 45, 0.05),
+    ("v5", "gumtree",    "gumtree.com",   "GB", 1200000, 8, 80, 0.08),
+    ("v5", "index_hr",   "index.hr",      "HR",  135000, 8, 45, 0.05),
 ]
 
 GITHUB_FRESH_QUEUE: List[Tuple[str, str, str, str, int, int, int, float]] = [
-    ("v5", "gumtree",    "gumtree.com",         "GB", 1200000, 10, 100, 0.05),
-    ("v5", "immoweb",    "immoweb.be",          "BE",  160000, 10,  60, 0.05),
-    ("v4", "v4",         "rakuya.com.tw",       "TW",  351000, 12,  40, 0.0),
-    ("v4", "v4",         "plusvalia.com",       "EC",  140000, 12,  40, 0.0),
-    ("v4", "v4",         "kupujemprodajem.com", "RS",  135000, 12,  40, 0.0),
-    ("v4", "v4",         "dubizzle.com.lb",     "LB",  128250, 12,  40, 0.0),
-    ("v4", "v4",         "donedeal.ie",         "IE",  120000, 12,  40, 0.0),
-    ("v4", "v4",         "avito.ma",            "MA",   71250, 12,  35, 0.0),
+    ("v5", "gumtree",    "gumtree.com",   "GB", 1200000, 10, 110, 0.05),
+    ("v5", "immoweb",    "immoweb.be",    "BE",  160000, 10,  70, 0.05),
+    ("v5", "boligsiden", "boligsiden.dk", "DK",  180000, 10,  60, 0.05),
 ]
 
 
@@ -78,14 +68,12 @@ def main() -> None:
     deadline_ts = start_ts + args.max_minutes * 60
     n_q = len(queue)
 
-    # Spread lanes across the 5 high-throughput v5 adapters from minute 0
-    v5_count = sum(1 for item in queue if item[0] == "v5")
-    start_idx = args.lane_id % max(1, v5_count)
-    ordered = list(range(start_idx, n_q)) + list(range(0, start_idx))
+    # One portal at a time: ALL lanes start together on index 0, then move sequentially to 1 -> 2 -> 3 -> 4
+    ordered = list(range(n_q))
 
     logger.info(
-        "[pool=%s lane=%d/%d] Starting v5 FRESH-ONLY rollover across %d never-scraped portals (budget=%dm, start=%s)",
-        args.pool, args.lane_id, args.num_lanes, n_q, args.max_minutes, queue[start_idx][2],
+        "[pool=%s lane=%d/%d] Starting ONE-PORTAL-AT-A-TIME rich v5 run across %d portals (budget=%dm, first=%s)",
+        args.pool, args.lane_id, args.num_lanes, n_q, args.max_minutes, queue[0][2],
     )
 
     processed = 0
@@ -112,6 +100,7 @@ def main() -> None:
                 "--workers", str(workers),
                 "--early-abort-acc", "40",
                 "--ignore-ledger",
+                "--ignore-checkpoint",
                 "--shard-size", str(args.shard_size),
                 "--batch-size", "2000",
                 "--max-minutes", str(budget_min),
