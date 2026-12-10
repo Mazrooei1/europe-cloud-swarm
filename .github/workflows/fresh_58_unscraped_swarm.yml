@@ -1,0 +1,120 @@
+name: Fresh-Only Unscraped Swarm (Never-Scraped Phase 2 & 3 — 100 Hetzner + 20 GH Lanes)
+
+on:
+  workflow_dispatch:
+    inputs:
+      hetzner_lanes:
+        description: 'Number of Hetzner fresh-only lanes (default 100 = 20/node, zero swap)'
+        required: false
+        default: '100'
+      max_minutes:
+        description: 'Soft time budget per runner in minutes (default 290 = 4h50m)'
+        required: false
+        default: '290'
+      shard_size:
+        description: 'Records per verified shard (default 50000)'
+        required: false
+        default: '50000'
+      run_gh_pool:
+        description: 'Also launch 20 GitHub-hosted Azure lanes on 8 Hetzner-403 fresh portals'
+        required: false
+        default: 'true'
+
+jobs:
+  build_fresh_matrix:
+    name: Build Fresh-Only Hetzner Matrix
+    runs-on: [self-hosted, Linux, ARM64, hetzner]
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - name: Generate Fresh-Only Lane Matrix
+        id: gen
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          n = max(1, min(125, int(os.environ.get("HETZNER_LANES", "100") or "100")))
+          include = [{"lane_id": i, "num_lanes": n} for i in range(n)]
+          print(f"matrix={json.dumps({'include': include}, separators=(',', ':'))}")
+          PY
+        env:
+          HETZNER_LANES: ${{ github.event.inputs.hetzner_lanes || '100' }}
+
+  extract_fresh_hetzner:
+    name: Fresh-Only Hetzner Lane ${{ matrix.lane_id }}/${{ matrix.num_lanes }}
+    needs: build_fresh_matrix
+    runs-on: [self-hosted, Linux, ARM64, hetzner]
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 125
+      matrix: ${{ fromJson(needs.build_fresh_matrix.outputs.matrix) }}
+
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Verify Pre-Baked Python & rclone Environment
+        run: |
+          command -v rclone >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq rclone)
+          python3 -c "import curl_cffi, bs4, lxml" 2>/dev/null || pip3 install --break-system-packages -q -r requirements.txt
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Run Fresh-Only Hetzner Rollover Worker
+        run: |
+          MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
+          SHARD_SZ="${{ github.event.inputs.shard_size || '50000' }}"
+          python3 fresh_58_pool_worker.py \
+            --pool hetzner \
+            --lane-id "${{ matrix.lane_id }}" \
+            --num-lanes "${{ matrix.num_lanes }}" \
+            --max-minutes "$MAX_M" \
+            --shard-size "$SHARD_SZ"
+
+  extract_fresh_gh_20:
+    name: Fresh-Only GH Lane ${{ matrix.p }}/20 (8 Azure-Routed Fresh Portals)
+    if: ${{ github.event.inputs.run_gh_pool != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        p: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 & rclone
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install Dependencies
+        run: |
+          pip install -q -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Run Fresh-Only GitHub Rollover Worker
+        run: |
+          MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
+          SHARD_SZ="${{ github.event.inputs.shard_size || '50000' }}"
+          python3 fresh_58_pool_worker.py \
+            --pool github \
+            --lane-id "${{ matrix.p }}" \
+            --num-lanes 20 \
+            --max-minutes "$MAX_M" \
+            --shard-size "$SHARD_SZ"
