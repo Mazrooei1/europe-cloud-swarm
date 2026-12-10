@@ -242,11 +242,16 @@ def extract_canonical_item_id(url: str, html: str, domain: str) -> Tuple[str, st
         canon = m.group(1).strip()
     parsed = urlparse(canon)
     clean_path = LANG_PREFIX_RE.sub("", parsed.path).rstrip("/").lower()
-    m_num = NUMERIC_ID_RE.search(clean_path)
-    if m_num:
-        portal_item_id = m_num.group(1)
+    m_q = re.search(r"(?:finnkode|ad_id|adid|estate_id|listing_id|item_id|id)=(\d{5,})", parsed.query, re.I)
+    if m_q:
+        portal_item_id = m_q.group(1)
     else:
-        portal_item_id = hashlib.md5(f"{parsed.netloc.lower()}{clean_path}".encode("utf-8")).hexdigest()[:16]
+        m_num = NUMERIC_ID_RE.search(clean_path)
+        if m_num:
+            portal_item_id = m_num.group(1)
+        else:
+            q_part = f"?{parsed.query}" if parsed.query else ""
+            portal_item_id = hashlib.md5(f"{parsed.netloc.lower()}{clean_path}{q_part}".encode("utf-8")).hexdigest()[:16]
     return f"{domain}_{portal_item_id}", portal_item_id
 
 
@@ -393,6 +398,90 @@ def extract_v3_record(url: str, html: str, domain: str, country_code: str) -> Op
 
     if metas.get("article:published_time"):
         date_posted = metas["article:published_time"][:40]
+
+    # 0a. sreality.cz __NEXT_DATA__ dehydratedState.queries["estate"] structured payload
+    if "sreality.cz" in domain and "__NEXT_DATA__" in html:
+        m_nd = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+        if m_nd:
+            try:
+                nd = json.loads(m_nd.group(1))
+                qs = ((nd.get("props") or {}).get("pageProps") or {}).get("dehydratedState", {}).get("queries") or []
+                for q in qs:
+                    qk = q.get("queryKey") or []
+                    if qk and qk[0] == "estate":
+                        est = (q.get("state") or {}).get("data") or {}
+                        if isinstance(est, dict):
+                            if est.get("name"):
+                                title = str(est["name"])[:300]
+                            if est.get("description"):
+                                description = str(est["description"])[:2500]
+                            pr_val = est.get("priceSummaryCzk") or est.get("priceCzk") or est.get("price")
+                            if isinstance(pr_val, (int, float)) and pr_val > 0:
+                                price_local = float(pr_val)
+                                currency = "CZK"
+                            if est.get("estateArea") and isinstance(est["estateArea"], (int, float)):
+                                area_sqm = float(est["estateArea"])
+                            rc = est.get("roomCountCb")
+                            if isinstance(rc, dict) and isinstance(rc.get("value"), (int, float)):
+                                bedrooms = int(rc["value"])
+                            sub_cb = est.get("categorySubCb")
+                            if isinstance(sub_cb, dict) and sub_cb.get("name"):
+                                unit_subtype = str(sub_cb["name"])[:80]
+                            loc = est.get("locality") or {}
+                            if isinstance(loc, dict):
+                                city = loc.get("city") or city
+                                state = loc.get("region") or state
+                                county = loc.get("district") or county
+                                neighborhood = loc.get("cityPart") or loc.get("quarter") or neighborhood
+                                street = loc.get("street") or street
+                                postal = str(loc.get("zip")) if loc.get("zip") else postal
+                                if loc.get("latitude") is not None:
+                                    lat = float(loc["latitude"])
+                                if loc.get("longitude") is not None:
+                                    lon = float(loc["longitude"])
+                            seller = est.get("seller") or {}
+                            if isinstance(seller, dict):
+                                if seller.get("name") and not is_portal_brand(str(seller["name"]), domain):
+                                    agent_name = str(seller["name"])[:120]
+                                for ph in (seller.get("phones") or []):
+                                    if isinstance(ph, dict) and ph.get("phone"):
+                                        cand = normalize_phone_e164(str(ph["phone"]), country_code)
+                                        if cand:
+                                            agent_phone = cand
+                                            break
+                            prem = est.get("premise") or {}
+                            if isinstance(prem, dict) and prem.get("name") and not is_portal_brand(str(prem["name"]), domain):
+                                brokerage = str(prem["name"])[:120]
+                            for im in (est.get("images") or [])[:12]:
+                                if isinstance(im, dict):
+                                    u_im = im.get("url") or im.get("href") or ""
+                                    if u_im:
+                                        photos.append(("https:" + u_im) if u_im.startswith("//") else str(u_im))
+                        break
+            except Exception:
+                pass
+
+    # 0b. finn.no embedded <script type="application/json"> (brokerage, price, area, beds, photos)
+    if "finn.no" in domain:
+        m_org = re.search(r'"orgName"\s*:\s*"([^"]{2,120})"', html)
+        if m_org and not brokerage and not is_portal_brand(m_org.group(1), domain):
+            brokerage = m_org.group(1).strip()
+        if not price_local:
+            m_pr = re.search(r'(?:Prisantydning|Totalpris|Månedsleie).{0,220}?>\s*(\d[\d\s\xa0]{4,12})\s*kr', html, re.I | re.S)
+            if m_pr:
+                price_local = clean_numeric_price(m_pr.group(1))
+                currency = "NOK"
+        if bedrooms is None:
+            m_bd = re.search(r'Soverom.{0,120}?>\s*(\d{1,2})\s*<', html, re.I | re.S)
+            if m_bd:
+                bedrooms = int(m_bd.group(1))
+        if area_sqm is None:
+            m_ar = re.search(r'(?:Internt bruksareal|BRA-i|Primærrom|Bruksareal).{0,150}?>\s*(\d{2,4})\s*m', html, re.I | re.S)
+            if m_ar:
+                area_sqm = float(m_ar.group(1))
+        if not photos:
+            f_imgs = re.findall(r'https://images\.finncdn\.no/dynamic/[^"\'\s]+?\.(?:jpg|jpeg|webp)', html)
+            photos = list(dict.fromkeys(f_imgs))[:10]
 
     # 0. devalue / PAGE_MODEL structured payload
     pd = extract_page_model_devalue(html)

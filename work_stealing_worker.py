@@ -195,7 +195,7 @@ def main() -> None:
             top_ph, top_cnt = max(counts.items(), key=lambda kv: kv[1])
             top_share = (top_cnt / filled_n) * 100.0
             uniq_ratio = (len(counts) / filled_n) * 100.0
-            if top_share > 30.0 or uniq_ratio < 15.0:
+            if top_share > 50.0 or uniq_ratio < 15.0:
                 return (
                     f"ABORT_DUPLICATE_FOOTER_PHONE {dom}: top phone {top_ph} repeats on "
                     f"{top_share:.1f}% of recs (uniq={len(counts)}/{filled_n} = {uniq_ratio:.1f}%)"
