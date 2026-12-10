@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-Fresh-Only Unscraped Portals Rollover Worker (Zero-Rework Bandwidth Engine)
-===========================================================================
-Exclusively targets verified NEVER-SCRAPED (0-row) Phase 2 & Phase 3 portals.
-Enforces a strict pre-flight Google Drive guard (portal_already_scraped) so
-zero bandwidth is ever spent on any portal that already has archive data.
+Fresh-Only Unscraped Portals Rollover Worker (v5 Zero-DOM + v4.5 Fallback)
+==========================================================================
+Exclusively targets NEVER-SCRAPED (0-row) Phase 2 & Phase 3 portals.
+Prioritizes 5 Hetzner-verified ultra-fast v5 search-grid / JSON API adapters
+(gumtree, boligsiden, ss_lv, immoweb, index_hr — 30-90 listings/req, <70MB RAM).
+Enforces strict pre-flight Zero-Rework guard against legacy Drive archives.
 """
 import argparse
 import logging
@@ -20,33 +21,30 @@ logging.basicConfig(
 )
 logger = logging.getLogger("fresh_58_rollover")
 
-# Tuple: (domain, cc, capacity, workers, slice_budget_min)
-# 12 Hetzner-verified HTTP 200 + live XML sitemap NEVER-SCRAPED portals (3.76M capacity)
-HETZNER_FRESH_QUEUE: List[Tuple[str, str, int, int, int]] = [
-    ("gumtree.com",    "GB", 1200000, 8, 65),
-    ("99acres.com",    "IN", 1100000, 8, 65),
-    ("boligsiden.dk",  "DK",  180000, 8, 45),
-    ("index.hr",       "HR",  135000, 8, 45),
-    ("ss.lv",          "LV",  180000, 8, 45),
-    ("immoweb.be",     "BE",  160000, 8, 45),
-    ("pbazaar.com",    "BD",  351000, 8, 40),
-    ("wortimmo.lu",    "LU",  243000, 8, 40),
-    ("njuskalo.hr",    "HR",  180000, 8, 40),
-    ("gallito.com.uy", "UY",  105000, 8, 35),
-    ("beytic.com",     "DZ",   71250, 8, 30),
-    ("immonet.at",     "AT",   60000, 8, 30),
+# Tuple: (engine, adapter, domain, cc, capacity, workers, slice_budget_min, jitter)
+HETZNER_FRESH_QUEUE: List[Tuple[str, str, str, str, int, int, int, float]] = [
+    # --- 5 Hetzner-verified v5 zero-DOM / JSON API fresh portals (1.86M cap, <70MB RAM/lane) ---
+    ("v5", "gumtree",    "gumtree.com",    "GB", 1200000, 8, 90, 0.10),
+    ("v5", "immoweb",    "immoweb.be",     "BE",  160000, 8, 60, 0.10),
+    ("v5", "boligsiden", "boligsiden.dk",  "DK",  180000, 8, 50, 0.05),
+    ("v5", "ss_lv",      "ss.lv",          "LV",  180000, 8, 50, 0.05),
+    ("v5", "index_hr",   "index.hr",       "HR",  135000, 8, 50, 0.05),
+    # --- Remaining Hetzner-verified fresh v4.5 portals ---
+    ("v4", "v4",         "wortimmo.lu",    "LU",  243000, 8, 35, 0.0),
+    ("v4", "v4",         "gallito.com.uy", "UY",  105000, 8, 35, 0.0),
+    ("v4", "v4",         "beytic.com",     "DZ",   71250, 8, 30, 0.0),
+    ("v4", "v4",         "immonet.at",     "AT",   60000, 8, 30, 0.0),
 ]
 
-# 8 NEVER-SCRAPED portals that returned 403/503 on Hetzner -> routed to 20 free GH Azure lanes
-GITHUB_FRESH_QUEUE: List[Tuple[str, str, int, int, int]] = [
-    ("rakuya.com.tw",       "TW", 351000, 12, 55),
-    ("plusvalia.com",       "EC", 140000, 12, 45),
-    ("kupujemprodajem.com", "RS", 135000, 12, 45),
-    ("dubizzle.com.lb",     "LB", 128250, 12, 45),
-    ("donedeal.ie",         "IE", 120000, 12, 45),
-    ("avito.ma",            "MA",  71250, 12, 40),
-    ("property24.co.ke",    "KE",  41250, 12, 35),
-    ("property24.co.zm",    "ZM",  41250, 12, 35),
+GITHUB_FRESH_QUEUE: List[Tuple[str, str, str, str, int, int, int, float]] = [
+    ("v5", "gumtree",    "gumtree.com",         "GB", 1200000, 10, 100, 0.05),
+    ("v5", "immoweb",    "immoweb.be",          "BE",  160000, 10,  60, 0.05),
+    ("v4", "v4",         "rakuya.com.tw",       "TW",  351000, 12,  40, 0.0),
+    ("v4", "v4",         "plusvalia.com",       "EC",  140000, 12,  40, 0.0),
+    ("v4", "v4",         "kupujemprodajem.com", "RS",  135000, 12,  40, 0.0),
+    ("v4", "v4",         "dubizzle.com.lb",     "LB",  128250, 12,  40, 0.0),
+    ("v4", "v4",         "donedeal.ie",         "IE",  120000, 12,  40, 0.0),
+    ("v4", "v4",         "avito.ma",            "MA",   71250, 12,  35, 0.0),
 ]
 
 
@@ -80,12 +78,14 @@ def main() -> None:
     deadline_ts = start_ts + args.max_minutes * 60
     n_q = len(queue)
 
-    start_idx = args.lane_id % n_q
+    # Spread lanes across the 5 high-throughput v5 adapters from minute 0
+    v5_count = sum(1 for item in queue if item[0] == "v5")
+    start_idx = args.lane_id % max(1, v5_count)
     ordered = list(range(start_idx, n_q)) + list(range(0, start_idx))
 
     logger.info(
-        "[pool=%s lane=%d/%d] Starting FRESH-ONLY rollover across %d never-scraped portals (budget=%dm, start=%s)",
-        args.pool, args.lane_id, args.num_lanes, n_q, args.max_minutes, queue[start_idx][0],
+        "[pool=%s lane=%d/%d] Starting v5 FRESH-ONLY rollover across %d never-scraped portals (budget=%dm, start=%s)",
+        args.pool, args.lane_id, args.num_lanes, n_q, args.max_minutes, queue[start_idx][2],
     )
 
     processed = 0
@@ -94,29 +94,50 @@ def main() -> None:
         if rem_sec < 120:
             logger.info("[lane=%d] Soft time budget reached (%.0fs left). Exiting cleanly.", args.lane_id, rem_sec)
             break
-        domain, cc, cap, workers, slice_min = queue[idx]
+        engine, adapter, domain, cc, cap, workers, slice_min, jitter = queue[idx]
         if portal_already_scraped_before_run(domain):
             logger.info("[lane=%d/%d] SKIP %s — already exists in legacy Drive archive.", args.lane_id, args.num_lanes, domain)
             continue
         budget_min = max(3, min(slice_min, int(rem_sec // 60)))
-        cmd = [
-            sys.executable, "universal_cloud_worker_v4.py",
-            "--domain", domain,
-            "--country-code", cc,
-            "--capacity", str(cap),
-            "--partition-id", str(args.lane_id),
-            "--num-partitions", str(args.num_lanes),
-            "--workers", str(workers),
-            "--relaxed-url-filter",
-            "--shard-size", str(args.shard_size),
-            "--batch-size", "2000",
-            "--max-minutes", str(budget_min),
-            "--rclone-dest", f"gdrive:Global_Cloud_Swarm_Exports/portals_v4/{domain}",
-        ]
+        dest = f"gdrive:Global_Cloud_Swarm_Exports/portals_v4/{domain}"
+        if engine == "v5":
+            cmd = [
+                sys.executable, "universal_api_worker_v5.py",
+                "--adapter", adapter,
+                "--domain", domain,
+                "--country-code", cc,
+                "--capacity", str(cap),
+                "--partition-id", str(args.lane_id),
+                "--num-partitions", str(args.num_lanes),
+                "--workers", str(workers),
+                "--early-abort-acc", "40",
+                "--ignore-ledger",
+                "--shard-size", str(args.shard_size),
+                "--batch-size", "2000",
+                "--max-minutes", str(budget_min),
+                "--rclone-dest", dest,
+            ]
+            if jitter > 0:
+                cmd.extend(["--jitter", f"{jitter:.2f}"])
+        else:
+            cmd = [
+                sys.executable, "universal_cloud_worker_v4.py",
+                "--domain", domain,
+                "--country-code", cc,
+                "--capacity", str(cap),
+                "--partition-id", str(args.lane_id),
+                "--num-partitions", str(args.num_lanes),
+                "--workers", str(workers),
+                "--relaxed-url-filter",
+                "--shard-size", str(args.shard_size),
+                "--batch-size", "2000",
+                "--max-minutes", str(budget_min),
+                "--rclone-dest", dest,
+            ]
         t0 = time.time()
         logger.info(
-            "[lane=%d/%d] >>> Fresh extraction %s (%s, cap=%d, budget=%dm, rem=%dm)",
-            args.lane_id, args.num_lanes, domain, cc, cap, budget_min, int(rem_sec // 60),
+            "[lane=%d/%d] >>> Fresh %s/%s %s (%s, cap=%d, budget=%dm, rem=%dm)",
+            args.lane_id, args.num_lanes, engine, adapter, domain, cc, cap, budget_min, int(rem_sec // 60),
         )
         try:
             rc = subprocess.call(cmd)
@@ -130,7 +151,7 @@ def main() -> None:
         )
 
     logger.info(
-        "[pool=%s lane=%d/%d] Fresh-only session complete: %d portals in %.1f min.",
+        "[pool=%s lane=%d/%d] Fresh-only v5 session complete: %d portals in %.1f min.",
         args.pool, args.lane_id, args.num_lanes, processed, (time.time() - start_ts) / 60.0,
     )
 

@@ -2320,6 +2320,337 @@ def run_etuovi_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], 
     return out
 
 
+# ==================== ADAPTER 27: BOLIGSIDEN.DK (Denmark, pure public JSON REST API) ==================== #
+def build_boligsiden_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    # Slice across Danish postcode ranges (1000..9990 in steps of 100) + property types
+    for z in range(1000, 10000, 100):
+        for ptype in ("villa", "condo", "terraced house", "holiday house", "cooperative", "farm", "hobby farm", "full year plot", "holiday plot"):
+            tasks.append({"zmin": z, "zmax": z + 99, "ptype": ptype})
+    return tasks
+
+
+def run_boligsiden_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    headers = {"Accept": "application/json", "Origin": "https://www.boligsiden.dk", "Referer": "https://www.boligsiden.dk/"}
+    from urllib.parse import quote
+    ptype_q = quote(task["ptype"])
+    cat = "Land" if "plot" in task["ptype"] else "Residential"
+    for page in range(1, 45):
+        url = (
+            f"https://api.boligsiden.dk/search/cases?per_page=50&page={page}"
+            f"&zipCodeMin={task['zmin']}&zipCodeMax={task['zmax']}&addressTypes={ptype_q}"
+        )
+        data = api_get_json(url, headers=headers)
+        cases = (data or {}).get("cases") or []
+        if not cases:
+            break
+        for c in cases:
+            lid = str(c.get("caseID") or "")
+            if not lid:
+                continue
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            addr = c.get("address") or {}
+            city = addr.get("cityName") or (addr.get("municipality") or {}).get("name") or "Denmark"
+            road = addr.get("roadName") or ""
+            hno = addr.get("houseNumber") or ""
+            title = c.get("descriptionTitle") or f"{road} {hno}, {city}".strip(", ")
+            slug = c.get("slug") or lid
+            coords = c.get("coordinates") or {}
+            price_val = None
+            if isinstance(c.get("priceCash"), (int, float)) and c["priceCash"] > 0:
+                price_val = float(c["priceCash"])
+            area_val = None
+            if isinstance(c.get("housingArea"), (int, float)) and c["housingArea"] > 0:
+                area_val = float(c["housingArea"])
+            rooms = c.get("numberOfRooms")
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.boligsiden.dk/addresses/{slug}",
+                title=str(title)[:150],
+                category=cat, purpose="Sale",
+                price_local=price_val, currency="DKK",
+                area_sqm=area_val,
+                bedrooms=int(rooms) if isinstance(rooms, (int, float)) else None,
+                city=str(city),
+                lat=coords.get("lat"), lon=coords.get("lon"),
+            ))
+        if len(cases) < 50:
+            break
+    return out
+
+
+# ==================== ADAPTER 28: GUMTREE.COM (UK, 30 listings/page zero-DOM HTML) ==================== #
+def build_gumtree_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    cats = [
+        ("property-for-sale", "Residential", "Sale"),
+        ("property-to-rent", "Residential", "Rent"),
+        ("flats-houses", "Residential", "Rent"),
+        ("property-to-share", "Residential", "Rent"),
+        ("commercial-property-to-rent", "Commercial", "Rent"),
+        ("commercial-property-for-sale", "Commercial", "Sale"),
+        ("garages-parking-to-rent", "Commercial", "Rent"),
+        ("land-for-sale", "Land", "Sale"),
+    ]
+    locs = [
+        "uk", "london", "birmingham", "manchester", "leeds", "glasgow", "liverpool", "bristol",
+        "sheffield", "edinburgh", "leicester", "coventry", "bradford", "cardiff", "belfast",
+        "nottingham", "newcastle-upon-tyne", "brighton", "southampton", "portsmouth", "reading",
+        "derby", "wolverhampton", "plymouth", "stoke-on-trent", "aberdeen", "swansea", "milton-keynes",
+        "norwich", "luton", "oxford", "cambridge", "york", "bournemouth", "peterborough", "dundee",
+        "essex", "kent", "surrey", "hampshire", "lancashire", "yorkshire", "devon", "cornwall",
+        "sussex", "hertfordshire", "berkshire", "buckinghamshire", "cheshire", "scotland", "wales",
+    ]
+    for cslug, cat, purpose in cats:
+        for loc in locs:
+            for blk in range(0, 3):
+                tasks.append({
+                    "cslug": cslug, "cat": cat, "purpose": purpose, "loc": loc,
+                    "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20,
+                })
+    return tasks
+
+
+def run_gumtree_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-GB,en;q=0.9"}
+    for page in range(task["p_start"], task["p_end"] + 1):
+        url = f"https://www.gumtree.com/{task['cslug']}/{task['loc']}/page{page}"
+        try:
+            resp = sess.get(url, headers=headers, timeout=12)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        links = list(dict.fromkeys(re.findall(r'href="(/p/[^"<>?#]+/(\d{7,12}))"', html)))
+        if not links:
+            break
+        prices = re.findall(r'£([\d,]{2,10})', html)
+        for idx, (lk, lid) in enumerate(links):
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            parts = [p for p in lk.strip("/").split("/") if p]
+            slug = parts[-2].replace("-", " ").title() if len(parts) >= 3 else f"Gumtree {lid}"
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(prices[idx].replace(",", ""))
+                except Exception: pass
+            city_lbl = task["loc"].replace("-", " ").title() if task["loc"] != "uk" else "United Kingdom"
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.gumtree.com{lk}",
+                title=slug[:140],
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="GBP", city=city_lbl,
+            ))
+        if len(links) < 12:
+            break
+    return out
+
+
+# ==================== ADAPTER 29: SS.LV (Latvia, 63KB ultra-fast HTML, 30 listings/page) ==================== #
+def build_ss_lv_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    cats = [
+        ("flats", "Residential"), ("homes-summer-residences", "Residential"),
+        ("plots-and-lands", "Land"), ("premises", "Commercial"),
+        ("farms-estates", "Residential"), ("garages", "Commercial"),
+    ]
+    regions = [
+        "riga", "riga-region", "jurmala", "liepaja-and-reg", "daugavpils-and-reg", "jelgava-and-reg",
+        "ventspils-and-reg", "rezekne-and-reg", "valmiera-and-reg", "ogre-and-reg", "cesis-and-reg",
+        "tukums-and-reg", "bauska-and-reg", "kuldiga-and-reg", "talsi-and-reg", "saldus-and-reg",
+        "dobele-and-reg", "madona-and-reg", "jekabpils-and-reg", "aizkraukle-and-reg", "limbazi-and-reg",
+        "gulbene-and-reg", "aluksne-and-reg", "balvi-and-reg", "kraslava-and-reg", "ludza-and-reg",
+        "preili-and-reg", "valka-and-reg",
+    ]
+    for cslug, cat in cats:
+        for reg in regions:
+            for trans, purpose in (("sell", "Sale"), ("hand_over", "Rent")):
+                tasks.append({"cslug": cslug, "cat": cat, "reg": reg, "trans": trans, "purpose": purpose})
+    return tasks
+
+
+def run_ss_lv_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9"}
+    base = f"https://www.ss.lv/en/real-estate/{task['cslug']}/{task['reg']}/{task['trans']}"
+    for page in range(1, 55):
+        url = f"{base}/page{page}.html" if page > 1 else f"{base}/"
+        try:
+            resp = sess.get(url, headers=headers, timeout=10)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        links = list(dict.fromkeys(re.findall(r'href="(/msg/en/real-estate/[^"<>?#]+\.html)"', html)))
+        if not links:
+            break
+        prices = re.findall(r'([\d,]{2,10})\s*€', html)
+        new_in_page = 0
+        for idx, lk in enumerate(links):
+            lid = lk.rstrip("/").split("/")[-1].replace(".html", "")
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            new_in_page += 1
+            parts = [p for p in lk.strip("/").split("/") if p]
+            neigh = parts[-2].replace("-", " ").title() if len(parts) >= 2 else ""
+            city_lbl = task["reg"].replace("-and-reg", "").replace("-", " ").title()
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(prices[idx].replace(",", ""))
+                except Exception: pass
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.ss.lv{lk}",
+                title=f"{task['cat']} {task['purpose']} - {city_lbl} {neigh}".strip(),
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="EUR", city=city_lbl, neighborhood=neigh,
+            ))
+        if new_in_page == 0 or len(links) < 10:
+            break
+    return out
+
+
+# ==================== ADAPTER 30: IMMOWEB.BE (Belgium, 90 listings/page zero-DOM HTML) ==================== #
+def build_immoweb_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    modes = [
+        ("house-and-apartment", "for-sale", "Residential", "Sale"),
+        ("house-and-apartment", "for-rent", "Residential", "Rent"),
+        ("land", "for-sale", "Land", "Sale"),
+        ("office-and-commercial", "for-sale", "Commercial", "Sale"),
+        ("office-and-commercial", "for-rent", "Commercial", "Rent"),
+        ("garage", "for-sale", "Commercial", "Sale"),
+        ("garage", "for-rent", "Commercial", "Rent"),
+    ]
+    provinces = [
+        "brussels", "antwerp", "east-flanders", "west-flanders", "flemish-brabant", "limburg",
+        "hainaut", "liege", "luxembourg", "namur", "walloon-brabant",
+    ]
+    for ptype, trans, cat, purpose in modes:
+        for prov in provinces:
+            for blk in range(0, 6):
+                tasks.append({
+                    "ptype": ptype, "trans": trans, "cat": cat, "purpose": purpose, "prov": prov,
+                    "p_start": blk * 25 + 1, "p_end": (blk + 1) * 25,
+                })
+    return tasks
+
+
+def run_immoweb_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9,fr;q=0.8"}
+    link_re = re.compile(r'https://www\.immoweb\.be/en/classified/([^/"\'<> ?#]+)/([^/"\'<> ?#]+)/([^/"\'<> ?#]+)/(\d{4})/(\d{6,10})')
+    for page in range(task["p_start"], task["p_end"] + 1):
+        url = f"https://www.immoweb.be/en/search/{task['ptype']}/{task['trans']}/{task['prov']}/province?countries=BE&page={page}"
+        try:
+            resp = sess.get(url, headers=headers, timeout=14)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        matches = list(dict.fromkeys(link_re.findall(html)))
+        if not matches:
+            break
+        prices = re.findall(r'&quot;mainValue&quot;\s*:\s*(\d{3,10})', html)
+        for idx, (pt, tr, city_slug, zipcode, lid) in enumerate(matches):
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(prices[idx])
+                except Exception: pass
+            city_lbl = city_slug.replace("-", " ").title()
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.immoweb.be/en/classified/{pt}/{tr}/{city_slug}/{zipcode}/{lid}",
+                title=f"{pt.replace('-', ' ').title()} {task['purpose']} - {city_lbl} ({zipcode})",
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="EUR", city=city_lbl,
+            ))
+        if len(matches) < 15:
+            break
+    return out
+
+
+# ==================== ADAPTER 31: INDEX.HR (Croatia, 30 listings/page zero-DOM HTML) ==================== #
+def build_index_hr_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    modes = [
+        ("prodaja-stanova", "Residential", "Sale"),
+        ("najam-stanova", "Residential", "Rent"),
+        ("prodaja-kuca", "Residential", "Sale"),
+        ("najam-kuca", "Residential", "Rent"),
+        ("prodaja-zemljista", "Land", "Sale"),
+        ("prodaja-poslovnih-prostora", "Commercial", "Sale"),
+        ("najam-poslovnih-prostora", "Commercial", "Rent"),
+        ("prodaja-garaza", "Commercial", "Sale"),
+    ]
+    for seg, cat, purpose in modes:
+        for blk in range(0, 30):  # 30 blocks x 25 pages = 750 pages/category
+            tasks.append({
+                "seg": seg, "cat": cat, "purpose": purpose,
+                "p_start": blk * 25 + 1, "p_end": (blk + 1) * 25,
+            })
+    return tasks
+
+
+def run_index_hr_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "hr-HR,hr;q=0.9,en;q=0.8"}
+    link_re = re.compile(r'(/oglasi/nekretnine/[^"\'<> ?#]+/oglas/([^/"\'<> ?#]+)/(\d{5,10}))')
+    for page in range(task["p_start"], task["p_end"] + 1):
+        url = f"https://www.index.hr/oglasi/nekretnine/{task['seg']}/pretraga?stranica={page}"
+        try:
+            resp = sess.get(url, headers=headers, timeout=12)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        matches = list(dict.fromkeys(link_re.findall(html)))
+        if not matches:
+            break
+        prices = re.findall(r'([\d.,]{3,12})\s*€', html)
+        for idx, (lk, slug, lid) in enumerate(matches):
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(re.sub(r"[^\d]", "", prices[idx]))
+                except Exception: pass
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.index.hr{lk}",
+                title=slug.replace("-", " ").title()[:140] or f"Index.hr {lid}",
+                category=task["cat"], purpose=task["purpose"],
+                price_local=price_val, currency="EUR", city="Croatia",
+            ))
+        if len(matches) < 10:
+            break
+    return out
+
+
 def _flush_v5_shard_bg(
     db_path: Path, work_dir: Path, domain: str, cc: str, shard_index: int,
     shard_prefix: str, rclone_dest: str, ckpt_filename: str, totals_filename: str,
@@ -2414,6 +2745,7 @@ def main() -> None:
             "sheypoor", "kijiji", "suumo",
             "dom_ria", "willhaben", "athome_lu", "hybel", "fourzida",
             "reality_sk", "mubawab", "etuovi",
+            "boligsiden", "gumtree", "ss_lv", "immoweb", "index_hr",
         ],
     )
     parser.add_argument("--domain", required=True)
@@ -2535,6 +2867,21 @@ def main() -> None:
     elif args.adapter == "etuovi":
         all_tasks = build_etuovi_tasks()
         runner_fn = run_etuovi_task
+    elif args.adapter == "boligsiden":
+        all_tasks = build_boligsiden_tasks()
+        runner_fn = run_boligsiden_task
+    elif args.adapter == "gumtree":
+        all_tasks = build_gumtree_tasks()
+        runner_fn = run_gumtree_task
+    elif args.adapter == "ss_lv":
+        all_tasks = build_ss_lv_tasks()
+        runner_fn = run_ss_lv_task
+    elif args.adapter == "immoweb":
+        all_tasks = build_immoweb_tasks()
+        runner_fn = run_immoweb_task
+    elif args.adapter == "index_hr":
+        all_tasks = build_index_hr_tasks()
+        runner_fn = run_index_hr_task
     else:
         all_tasks = build_mudah_tasks()
         runner_fn = run_mudah_task
