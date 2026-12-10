@@ -39,7 +39,14 @@ except ImportError:
     cffi_requests = None
 
 from cloud_schema import ITEM_COLS
-from universal_cloud_worker_v3 import is_portal_brand
+try:
+    from universal_cloud_worker_v3 import is_portal_brand
+except ImportError:
+    def is_portal_brand(name: str, domain: str) -> bool:
+        if not name or not domain:
+            return False
+        root = domain.lower().split(".")[0]
+        return len(root) >= 3 and root in name.lower()
 
 logging.basicConfig(
     level=logging.INFO,

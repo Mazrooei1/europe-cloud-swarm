@@ -24,7 +24,7 @@ jobs:
       - name: Install rclone & Dependencies
         run: |
           pip install -r requirements.txt
-          sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+          sudo apt-get update -qq && sudo apt-get install -y -qq rclone || (curl -fsSL https://rclone.org/install.sh | sudo bash)
       - name: Configure rclone
         env:
           RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
@@ -57,7 +57,7 @@ jobs:
       - name: Install rclone & Dependencies
         run: |
           pip install -r requirements.txt
-          sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+          sudo apt-get update -qq && sudo apt-get install -y -qq rclone || (curl -fsSL https://rclone.org/install.sh | sudo bash)
       - name: Configure rclone
         env:
           RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
@@ -96,7 +96,7 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install rclone
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rclone || (curl -fsSL https://rclone.org/install.sh | sudo bash)
       - name: Configure rclone
         env:
           RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
