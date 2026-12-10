@@ -22,19 +22,18 @@ logging.basicConfig(
 logger = logging.getLogger("fresh_58_rollover")
 
 # Tuple: (engine, adapter, domain, cc, capacity, workers, slice_budget_min, jitter)
-# Sequential one-portal-at-a-time rich-field re-run (all 124 Hetzner lanes focus on Portal #1, then #2, ...)
+# Deep balanced Fresh-Only queue (one portal at a time across ALL 124 Hetzner lanes with shuffled tasks!)
 HETZNER_FRESH_QUEUE: List[Tuple[str, str, str, str, int, int, int, float]] = [
-    ("v5", "boligsiden", "boligsiden.dk", "DK",  180000, 8, 45, 0.05),
-    ("v5", "immoweb",    "immoweb.be",    "BE",  160000, 8, 55, 0.08),
-    ("v5", "ss_lv",      "ss.lv",         "LV",  180000, 8, 45, 0.05),
-    ("v5", "gumtree",    "gumtree.com",   "GB", 1200000, 8, 80, 0.08),
-    ("v5", "index_hr",   "index.hr",      "HR",  135000, 8, 45, 0.05),
+    ("v5", "dotproperty_ph", "dotproperty.com.ph", "PH",  351000, 8, 75, 0.05),
+    ("v5", "boligportal",    "boligportal.dk",     "DK",  243000, 8, 60, 0.05),
+    ("v5", "gumtree",        "gumtree.com",        "GB", 1200000, 8, 75, 0.08),
+    ("v5", "index_hr",       "index.hr",           "HR",  135000, 8, 45, 0.05),
 ]
 
 GITHUB_FRESH_QUEUE: List[Tuple[str, str, str, str, int, int, int, float]] = [
-    ("v5", "gumtree",    "gumtree.com",   "GB", 1200000, 10, 110, 0.05),
-    ("v5", "immoweb",    "immoweb.be",    "BE",  160000, 10,  70, 0.05),
-    ("v5", "boligsiden", "boligsiden.dk", "DK",  180000, 10,  60, 0.05),
+    ("v5", "dotproperty_ph", "dotproperty.com.ph", "PH",  351000, 10, 90, 0.05),
+    ("v5", "boligportal",    "boligportal.dk",     "DK",  243000, 10, 75, 0.05),
+    ("v5", "gumtree",        "gumtree.com",        "GB", 1200000, 10, 90, 0.05),
 ]
 
 

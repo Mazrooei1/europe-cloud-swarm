@@ -2755,6 +2755,142 @@ def run_index_hr_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str]
     return out
 
 
+# ==================== ADAPTER 32: DOTPROPERTY.COM.PH (Philippines, 351k cap zero-DOM HTML) ==================== #
+def build_dotproperty_ph_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    modes = [
+        ("condos-for-sale", "Residential", "Sale"),
+        ("houses-for-sale", "Residential", "Sale"),
+        ("townhouses-for-sale", "Residential", "Sale"),
+        ("villas-for-sale", "Residential", "Sale"),
+        ("land-for-sale", "Land", "Sale"),
+        ("commercial-for-sale", "Commercial", "Sale"),
+        ("condos-for-rent", "Residential", "Rent"),
+        ("houses-for-rent", "Residential", "Rent"),
+        ("commercial-for-rent", "Commercial", "Rent"),
+    ]
+    locs = [
+        "", "metro-manila", "metro-manila/makati", "metro-manila/taguig", "metro-manila/quezon-city",
+        "metro-manila/pasig", "metro-manila/mandaluyong", "metro-manila/paranaque", "metro-manila/pasay",
+        "metro-manila/muntinlupa", "metro-manila/manila", "metro-manila/las-pinas", "metro-manila/san-juan",
+        "cebu", "cebu/cebu-city", "cebu/lapu-lapu", "cebu/mandaue", "cavite", "laguna", "rizal",
+        "bulacan", "pampanga", "batangas", "davao-del-sur", "iloilo", "negros-occidental", "benguet", "palawan",
+    ]
+    for seg, cat, purpose in modes:
+        for loc in locs:
+            for blk in range(0, 6):
+                tasks.append({
+                    "seg": seg, "cat": cat, "purpose": purpose, "loc": loc,
+                    "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20,
+                })
+    return tasks
+
+
+def run_dotproperty_ph_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9"}
+    base = f"https://www.dotproperty.com.ph/{task['seg']}/{task['loc']}" if task.get("loc") else f"https://www.dotproperty.com.ph/{task['seg']}"
+    link_re = re.compile(r'href="(https://www\.dotproperty\.com\.ph/ads/([^"\'<> ?#]+)_([0-9a-f-]{12,}))"')
+    for page in range(task["p_start"], task["p_end"] + 1):
+        try:
+            resp = sess.get(f"{base}?page={page}", headers=headers, timeout=12)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        matches = list(dict.fromkeys(link_re.findall(html)))
+        if not matches:
+            break
+        prices = re.findall(r'₱\s*([\d,]{4,14})', html)
+        for idx, (full_u, slug, lid) in enumerate(matches):
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            title = slug.replace("-", " ").title()
+            m_bed = re.search(r'\b(\d{1,2})-bedroom\b', slug, re.I)
+            beds = int(m_bed.group(1)) if m_bed else None
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(prices[idx].replace(",", ""))
+                except Exception: pass
+            city_lbl = task["loc"].split("/")[-1].replace("-", " ").title() if task.get("loc") else "Philippines"
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=full_u,
+                title=title[:180],
+                category=task["cat"], sub_type=task["seg"],
+                purpose="rent" if task["purpose"].lower() == "rent" else "sale",
+                price_local=price_val, currency="PHP",
+                bedrooms=beds, city=city_lbl,
+            ))
+        if len(matches) < 10:
+            break
+    return out
+
+
+# ==================== ADAPTER 33: BOLIGPORTAL.DK (Denmark, 243k cap zero-DOM HTML) ==================== #
+def build_boligportal_tasks() -> List[Dict[str, Any]]:
+    tasks: List[Dict[str, Any]] = []
+    types = ["lejligheder", "vaerelser", "huse", "raekkehuse"]
+    cities = [
+        "k%C3%B8benhavn", "aarhus", "odense", "aalborg", "esbjerg", "randers", "kolding", "horsens",
+        "vejle", "roskilde", "herning", "helsing%C3%B8r", "silkeborg", "n%C3%A6stved", "fredericia",
+        "viborg", "k%C3%B8ge", "holstebro", "taastrup", "slagelse", "hiller%C3%B8d", "s%C3%B8nderborg",
+        "svendborg", "hj%C3%B8rring", "frederikshavn", "haderslev", "skive", "ringsted", "nyborg", "kalundborg",
+    ]
+    for tp in types:
+        for city in cities:
+            for blk in range(0, 8):  # 8 blocks x 10 pages = 80 pages/city
+                tasks.append({"tp": tp, "city": city, "p_start": blk * 10, "p_end": (blk + 1) * 10})
+    return tasks
+
+
+def run_boligportal_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str], seen_lock: threading.Lock) -> List[Dict[str, Any]]:
+    from urllib.parse import unquote
+    out: List[Dict[str, Any]] = []
+    sess = get_api_session()
+    headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "da-DK,da;q=0.9,en;q=0.8"}
+    city_lbl = unquote(task["city"]).title()
+    link_re = re.compile(r'href="(/(?:lejligheder|vaerelser|huse|raekkehuse)/[^"\'<> ?#]+?(\d+)m2-(\d+)-vaer-id-(\d+))"')
+    for page in range(task["p_start"], task["p_end"]):
+        offset = page * 18
+        url = f"https://www.boligportal.dk/{task['tp']}/{task['city']}/?offset={offset}" if offset > 0 else f"https://www.boligportal.dk/{task['tp']}/{task['city']}/"
+        try:
+            resp = sess.get(url, headers=headers, timeout=10)
+            if resp.status_code != 200:
+                break
+            html = resp.text
+        except Exception:
+            break
+        matches = list(dict.fromkeys(link_re.findall(html)))
+        if not matches:
+            break
+        prices = re.findall(r'([\d.]{3,9})\s*kr', html)
+        for idx, (lk, area_s, rooms_s, lid) in enumerate(matches):
+            with seen_lock:
+                if lid in seen:
+                    continue
+                seen.add(lid)
+            price_val = None
+            if idx < len(prices):
+                try: price_val = float(prices[idx].replace(".", ""))
+                except Exception: pass
+            out.append(_make_record(
+                domain=domain, cc=cc, listing_id=lid,
+                url=f"https://www.boligportal.dk{lk}",
+                title=f"{task['tp'].title()} {area_s}m² ({rooms_s} rooms) - {city_lbl}",
+                category="Residential", sub_type=task["tp"], purpose="rent",
+                price_local=price_val, currency="DKK",
+                area_sqm=float(area_s), bedrooms=int(rooms_s), city=city_lbl,
+            ))
+        if len(matches) < 10:
+            break
+    return out
+
+
 def _flush_v5_shard_bg(
     db_path: Path, work_dir: Path, domain: str, cc: str, shard_index: int,
     shard_prefix: str, rclone_dest: str, ckpt_filename: str, totals_filename: str,
@@ -2850,6 +2986,7 @@ def main() -> None:
             "dom_ria", "willhaben", "athome_lu", "hybel", "fourzida",
             "reality_sk", "mubawab", "etuovi",
             "boligsiden", "gumtree", "ss_lv", "immoweb", "index_hr",
+            "dotproperty_ph", "boligportal",
         ],
     )
     parser.add_argument("--domain", required=True)
@@ -2986,6 +3123,12 @@ def main() -> None:
     elif args.adapter == "index_hr":
         all_tasks = build_index_hr_tasks()
         runner_fn = run_index_hr_task
+    elif args.adapter == "dotproperty_ph":
+        all_tasks = build_dotproperty_ph_tasks()
+        runner_fn = run_dotproperty_ph_task
+    elif args.adapter == "boligportal":
+        all_tasks = build_boligportal_tasks()
+        runner_fn = run_boligportal_task
     else:
         all_tasks = build_mudah_tasks()
         runner_fn = run_mudah_task
@@ -3015,8 +3158,13 @@ def main() -> None:
             except Exception as e:
                 logger.warning("[%s] Could not parse prior checkpoint: %s", domain, e)
 
+    # Layer 2 Utilization-Lock: Deterministic shuffle before modulo partitioning so every lane
+    # gets an identical mix of dense capital-city slices and sparse rural slices (eliminates 4x lane skew!)
+    import random as _rnd
+    _shuffled_tasks = list(all_tasks)
+    _rnd.Random(42).shuffle(_shuffled_tasks)
     done_slices: Set[str] = set() if args.ignore_checkpoint else set(checkpoint.get("completed_slices") or [])
-    part_tasks = [t for i, t in enumerate(all_tasks) if i % num_parts == part_id] if is_sharded else all_tasks
+    part_tasks = [t for i, t in enumerate(_shuffled_tasks) if i % num_parts == part_id] if is_sharded else _shuffled_tasks
     my_tasks = [t for t in part_tasks if _slice_key(args.adapter, t) not in done_slices]
     logger.info(
         "[%s][p%d/%d] Engine v5.1 (%s): %d remaining / %d partition tasks (skipped %d done) | workers=%d | jitter=%.2fs | cap=%d",
