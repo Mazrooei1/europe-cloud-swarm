@@ -646,6 +646,28 @@ def extract_v3_record(url: str, html: str, domain: str, country_code: str) -> Op
         if m:
             unit_subtype = m.group(1).strip()[:80]
 
+    # Rich hydrated JSON contact & attribute fallbacks (Immoweb customers[0].name, Gumtree sellerName, phoneNumber)
+    if not brokerage:
+        m_cust = re.search(r'"customers"\s*:\s*\[\s*\{[^}]{0,600}?"name"\s*:\s*"([^"\\]{2,80})"', html)
+        if not m_cust:
+            m_cust = re.search(r'"(?:customerName|agencyName|brokerageName|companyName|officeName|sellerName)"\s*:\s*"([^"\\]{2,80})"', html)
+        if m_cust:
+            cand = m_cust.group(1).strip()
+            if cand and not is_portal_brand(cand, domain):
+                brokerage = cand[:120]
+    if not agent_phone:
+        m_ph = re.search(r'"(?:phoneNumber|contactPhone|sellerPhone|officePhone|mobileNumber)"\s*:\s*"([+\d\s().-]{7,25})"', html)
+        if m_ph:
+            agent_phone = m_ph.group(1).strip()
+    if bedrooms is None:
+        m_bd = re.search(r'"(?:bedroomCount|numberOfBedrooms)"\s*:\s*(\d{1,2})\b', html)
+        if m_bd:
+            bedrooms = int(m_bd.group(1))
+    if bathrooms is None:
+        m_ba = re.search(r'"(?:bathroomCount|numberOfBathrooms)"\s*:\s*(\d{1,2})\b', html)
+        if m_ba:
+            bathrooms = float(m_ba.group(1))
+
     addr_parts = [p for p in (street, neighborhood, city, state, postal) if p and str(p).strip()]
     seen_p = set()
     dedup_parts = []
