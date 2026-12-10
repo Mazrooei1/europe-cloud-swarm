@@ -2611,7 +2611,7 @@ def run_immoweb_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str],
     out: List[Dict[str, Any]] = []
     sess = get_api_session()
     headers = {"Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9,fr;q=0.8"}
-    card_re = re.compile(r":classified='([^']+)'")
+    card_re = re.compile(r":classified=[\"']([^\"']+)[\"']")
     for page in range(task["p_start"], task["p_end"] + 1):
         url = f"https://www.immoweb.be/en/search/{task['ptype']}/{task['trans']}/{task['prov']}/province?countries=BE&page={page}"
         try:
