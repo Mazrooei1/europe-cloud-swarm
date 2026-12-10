@@ -151,7 +151,7 @@ def main() -> None:
         cc = item["cc"]
         fn = ADAPTER_RUNNERS.get(adapter)
         if not fn:
-            return tid, dom, cc, []
+            return tid, dom, cc, None
         with seen_lock:
             seen = seen_by_dom.setdefault(dom, set())
         try:
@@ -178,6 +178,8 @@ def main() -> None:
             futs = [ex.submit(run_one, it) for it in batch]
             for f in concurrent.futures.as_completed(futs):
                 tid, dom, cc, recs = f.result()
+                if recs is None:
+                    continue  # Unknown adapter on stale worker version — do not ACK!
                 acks.append({"id": tid, "rows": len(recs)})
                 total_slices += 1
                 if recs:

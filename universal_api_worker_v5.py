@@ -3026,20 +3026,14 @@ def run_properati_co_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[
 def build_wortimmo_tasks() -> List[Dict[str, Any]]:
     tasks: List[Dict[str, Any]] = []
     modes = [
-        ("buy/apartment", "Residential", "Sale"),
-        ("buy/house", "Residential", "Sale"),
-        ("buy/building-plot", "Land", "Sale"),
-        ("buy/commercial-property", "Commercial", "Sale"),
-        ("buy/office", "Commercial", "Sale"),
+        ("buy", "Residential", "Sale"),
+        ("rent", "Residential", "Rent"),
         ("buy/garage-parking", "Commercial", "Sale"),
-        ("rent/apartment", "Residential", "Rent"),
-        ("rent/house", "Residential", "Rent"),
-        ("rent/commercial-property", "Commercial", "Rent"),
-        ("rent/office", "Commercial", "Rent"),
+        ("rent/garage-parking", "Commercial", "Rent"),
     ]
     for seg, cat, purpose in modes:
-        for blk in range(0, 25):  # 25 blocks x 20 pages = 500 pages/category
-            tasks.append({"seg": seg, "cat": cat, "purpose": purpose, "p_start": blk * 20 + 1, "p_end": (blk + 1) * 20})
+        for blk in range(0, 40):  # 40 blocks x 15 pages = 600 pages/mode
+            tasks.append({"seg": seg, "cat": cat, "purpose": purpose, "p_start": blk * 15 + 1, "p_end": (blk + 1) * 15})
     return tasks
 
 
