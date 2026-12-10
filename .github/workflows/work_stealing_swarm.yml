@@ -1,0 +1,77 @@
+name: Dynamic Work-Stealing Swarm (Zero-Tail-Decay — 124 Hetzner Lanes)
+
+on:
+  workflow_dispatch:
+    inputs:
+      hetzner_lanes:
+        description: 'Number of dynamic work-stealing Hetzner lanes (default 124)'
+        required: false
+        default: '124'
+      max_minutes:
+        description: 'Soft time budget per runner in minutes (default 290)'
+        required: false
+        default: '290'
+      workers:
+        description: 'HTTP/2 threads per lane (default 8)'
+        required: false
+        default: '8'
+
+jobs:
+  build_ws_matrix:
+    name: Build Work-Stealing Matrix
+    runs-on: [self-hosted, Linux, ARM64, hetzner]
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - name: Generate Lane Matrix
+        id: gen
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+          n = max(1, min(125, int(os.environ.get("HETZNER_LANES", "124") or "124")))
+          include = [{"lane_id": i} for i in range(n)]
+          print(f"matrix={json.dumps({'include': include}, separators=(',', ':'))}")
+          PY
+        env:
+          HETZNER_LANES: ${{ github.event.inputs.hetzner_lanes || '124' }}
+
+  steal_and_extract:
+    name: WS-Lane ${{ matrix.lane_id }}
+    needs: build_ws_matrix
+    runs-on: [self-hosted, Linux, ARM64, hetzner]
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 125
+      matrix: ${{ fromJson(needs.build_ws_matrix.outputs.matrix) }}
+
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Verify Pre-Baked Python & rclone Environment
+        run: |
+          command -v rclone >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq rclone)
+          python3 -c "import curl_cffi, bs4, lxml" 2>/dev/null || pip3 install --break-system-packages -q -r requirements.txt
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Run Dynamic Work-Stealing Worker
+        env:
+          QUEUE_TOKEN: ${{ secrets.QUEUE_TOKEN }}
+        run: |
+          MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
+          W="${{ github.event.inputs.workers || '8' }}"
+          python3 work_stealing_worker.py \
+            --queue-url "http://2.29.220.216:8799" \
+            --lane-id "${{ matrix.lane_id }}" \
+            --workers "$W" \
+            --lease-batch 8 \
+            --flush-every 5000 \
+            --max-minutes "$MAX_M" \
+            --jitter 0.05
