@@ -7,6 +7,10 @@ on:
         description: 'Number of dynamic work-stealing Hetzner lanes (default 124)'
         required: false
         default: '124'
+      gh_lanes:
+        description: 'Number of GitHub-hosted ubuntu-latest lanes (default 20, max 20)'
+        required: false
+        default: '20'
       max_minutes:
         description: 'Soft time budget per runner in minutes (default 290)'
         required: false
@@ -30,6 +34,7 @@ jobs:
     runs-on: [self-hosted, Linux, ARM64, hetzner]
     outputs:
       matrix: ${{ steps.gen.outputs.matrix }}
+      gh_matrix: ${{ steps.gen.outputs.gh_matrix }}
     steps:
       - name: Generate Lane Matrix
         id: gen
@@ -37,11 +42,15 @@ jobs:
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
           n = max(1, min(125, int(os.environ.get("HETZNER_LANES", "124") or "124")))
+          g = max(0, min(20, int(os.environ.get("GH_LANES", "20") or "20")))
           include = [{"lane_id": i} for i in range(n)]
+          gh_inc = [{"lane_id": 200 + i} for i in range(g)]
           print(f"matrix={json.dumps({'include': include}, separators=(',', ':'))}")
+          print(f"gh_matrix={json.dumps({'include': gh_inc}, separators=(',', ':'))}")
           PY
         env:
           HETZNER_LANES: ${{ github.event.inputs.hetzner_lanes || '124' }}
+          GH_LANES: ${{ github.event.inputs.gh_lanes || '20' }}
 
   steal_and_extract:
     name: WS-Lane ${{ matrix.lane_id }}
@@ -70,6 +79,50 @@ jobs:
           printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
 
       - name: Run Dynamic Work-Stealing Worker
+        env:
+          QUEUE_TOKEN: ${{ secrets.QUEUE_TOKEN }}
+          WS_DEST_FOLDER: ${{ github.event.inputs.dest_folder || 'portals_v4' }}
+        run: |
+          MAX_M="${{ github.event.inputs.max_minutes || '290' }}"
+          W="${{ github.event.inputs.workers || '8' }}"
+          python3 work_stealing_worker.py \
+            --queue-url "http://2.29.220.216:8799" \
+            --lane-id "${{ matrix.lane_id }}" \
+            --workers "$W" \
+            --lease-batch 8 \
+            --flush-every 5000 \
+            --max-minutes "$MAX_M" \
+            --min-phone-pct "${{ github.event.inputs.min_phone_pct || '85' }}" \
+            --jitter 0.05
+
+  steal_and_extract_gh:
+    name: GH-Lane ${{ matrix.lane_id }}
+    needs: build_ws_matrix
+    if: ${{ (github.event.inputs.gh_lanes || '20') != '0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJson(needs.build_ws_matrix.outputs.gh_matrix) }}
+
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Install Python & rclone Dependencies
+        run: |
+          command -v rclone >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq rclone)
+          pip3 install -q -r requirements.txt
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Run Dynamic Work-Stealing Worker (GH-Hosted)
         env:
           QUEUE_TOKEN: ${{ secrets.QUEUE_TOKEN }}
           WS_DEST_FOLDER: ${{ github.event.inputs.dest_folder || 'portals_v4' }}
