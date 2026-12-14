@@ -101,30 +101,45 @@ def main():
     work_root = Path(args.work_dir)
     work_root.mkdir(parents=True, exist_ok=True)
 
-    # 1. Sync master 53,539-project queue & lane ledger from Google Drive
+    # 1. Sync master 75,562-project queue & ALL existing lane ledgers from Google Drive (zero duplicate work)
     master_remote = f"{args.rclone_root}/_master"
-    queue_csv = work_root / "brochure_queue_53539.csv"
+    queue_csv = work_root / "brochure_queue_75562.csv"
+    all_ledgers_dir = work_root / "all_ledgers"
+    all_ledgers_dir.mkdir(parents=True, exist_ok=True)
     ledger_path = work_root / f"lane_{args.lane}_ledger.jsonl"
 
-    subprocess.run(["rclone", "copyto", f"{master_remote}/brochure_queue_53539.csv", str(queue_csv)], check=True)
-    subprocess.run(["rclone", "copyto", f"{master_remote}/lane_{args.lane}_ledger.jsonl", str(ledger_path)], check=False)
+    subprocess.run(["rclone", "copyto", f"{master_remote}/brochure_queue_75562.csv", str(queue_csv)], check=True)
+    subprocess.run(
+        ["rclone", "copy", master_remote, str(all_ledgers_dir), "--include", "lane_*_ledger.jsonl", "--transfers", "16"],
+        check=False,
+    )
+    own_existing = all_ledgers_dir / f"lane_{args.lane}_ledger.jsonl"
+    if own_existing.exists():
+        shutil.copy2(own_existing, ledger_path)
+
+    import re as _re
+    def _norm_key(pname: str, ctry: str) -> str:
+        np = _re.sub(r"\s+", " ", _re.sub(r"[^a-z0-9\u0600-\u06ff]+", " ", (pname or "").lower())).strip()
+        return f"{np}||{(ctry or '').strip().lower()}"
 
     done_ids = set()
-    # Also load legacy 4-lane ledgers (0..3) so scaling to 20 lanes never reprocesses completed projects
-    for legacy_lane in range(4):
-        lpath = work_root / f"legacy_lane_{legacy_lane}_ledger.jsonl"
-        if legacy_lane != args.lane:
-            subprocess.run(["rclone", "copyto", f"{master_remote}/lane_{legacy_lane}_ledger.jsonl", str(lpath)], check=False)
-        else:
-            lpath = ledger_path
-        if lpath.exists():
-            for line in lpath.read_text(encoding="utf-8", errors="replace").splitlines():
+    done_keys = set()
+    for lf in sorted(all_ledgers_dir.glob("lane_*_ledger.jsonl")):
+        with lf.open(encoding="utf-8", errors="replace") as f_led:
+            for line in f_led:
+                line = line.strip()
+                if not line:
+                    continue
                 try:
-                    done_ids.add(json.loads(line)["project_id"])
+                    rec_l = json.loads(line)
+                    if rec_l.get("project_id"):
+                        done_ids.add(rec_l["project_id"])
+                    if rec_l.get("project_name"):
+                        done_keys.add(_norm_key(rec_l.get("project_name", ""), rec_l.get("country", "")))
                 except Exception:
                     pass
 
-    print(f"[Lane {args.lane}] Loaded queue. Already processed in lane: {len(done_ids):,}", flush=True)
+    print(f"[Lane {args.lane}] Loaded 75,562 queue. Already processed globally: {len(done_keys):,} unique projects (zero-rework guard active)", flush=True)
 
     processed_this_run = 0
     found_this_run = 0
@@ -143,7 +158,8 @@ def main():
             if (int(row["rank"]) - 1) % args.num_lanes != args.lane:
                 continue
             pid = row["project_id"]
-            if pid in done_ids:
+            pkey = row.get("project_key") or _norm_key(row["project_name"], row["country"])
+            if pid in done_ids or pkey in done_keys:
                 continue
             if time.time() >= deadline:
                 print(f"[Lane {args.lane}] Soft time budget ({args.max_minutes}m) reached. Exiting cleanly.", flush=True)
@@ -197,25 +213,34 @@ def main():
                     fname = safe_filename(pinfo["url"], pinfo["doc_type"], idx)
                     pdf_path = raw_dir / fname
                     if download_pdf(pinfo["url"], pdf_path):
+                        # Isolated 25s-timeout subprocess so no malformed/poison PDF can ever hang a runner
+                        ext_out = proj_dir / f"_ext_{idx}.json"
+                        engine_dir = str(Path(__file__).resolve().parent)
+                        py_code = (
+                            "import json, sys; from pathlib import Path; "
+                            f"sys.path.insert(0, {engine_dir!r}); "
+                            "from pdf_max_depth_extractor import extract_brochure_max_depth; "
+                            "res = extract_brochure_max_depth(Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4], images_out_dir=Path(sys.argv[5]), export_images=True); "
+                            "Path(sys.argv[6]).write_text(json.dumps(res, ensure_ascii=False), encoding='utf-8')"
+                        )
                         try:
-                            ext = extract_brochure_max_depth(
-                                pdf_path=pdf_path,
-                                project_name=pname,
-                                developer_name=dname,
-                                country=country,
-                                images_out_dir=img_dir,
-                                export_images=True,
+                            sub = subprocess.run(
+                                [sys.executable, "-c", py_code, str(pdf_path), pname, dname, country, str(img_dir), str(ext_out)],
+                                capture_output=True, text=True, timeout=25,
                             )
-                            ext["source_url"] = pinfo["url"]
-                            ext["doc_type"] = pinfo["doc_type"]
-                            ext["source_label"] = pinfo.get("source_label", "")
-                            brochure_extractions.append(ext)
+                            if sub.returncode == 0 and ext_out.exists():
+                                ext = json.loads(ext_out.read_text(encoding="utf-8"))
+                                ext_out.unlink(missing_ok=True)
+                            else:
+                                ext = {"pdf_file": {"filename": pdf_path.name, "size_bytes": pdf_path.stat().st_size, "md5": md5_file(pdf_path)}, "note": "raw_pdf_archived_only"}
+                        except subprocess.TimeoutExpired:
+                            ext = {"pdf_file": {"filename": pdf_path.name, "size_bytes": pdf_path.stat().st_size, "md5": md5_file(pdf_path)}, "note": "extractor_timeout_25s_raw_pdf_archived"}
                         except Exception as e:
-                            brochure_extractions.append({
-                                "source_url": pinfo["url"],
-                                "doc_type": pinfo["doc_type"],
-                                "error": str(e)[:200],
-                            })
+                            ext = {"pdf_file": {"filename": pdf_path.name, "size_bytes": pdf_path.stat().st_size, "md5": md5_file(pdf_path)}, "error": str(e)[:200]}
+                        ext["source_url"] = pinfo["url"]
+                        ext["doc_type"] = pinfo["doc_type"]
+                        ext["source_label"] = pinfo.get("source_label", "")
+                        brochure_extractions.append(ext)
 
                 if brochure_extractions:
                     combined = {

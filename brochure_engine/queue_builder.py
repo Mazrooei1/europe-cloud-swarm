@@ -136,12 +136,12 @@ def main():
                 if dn and u and norm(dn) not in dev_urls:
                     dev_urls[norm(dn)] = u
 
-    # 4. Build the 53,539-project continuous queue
-    out_csv = OUT_DIR / "brochure_queue_53539.csv"
+    # 4. Build the 75,562-project continuous queue (from updated 89.24M-row master list)
+    out_csv = OUT_DIR / "brochure_queue_75562.csv"
     fields = [
         "rank", "lane", "project_id", "project_name", "developer_name", "country",
         "total_listings", "main_portal", "official_portal_url", "official_developer_url",
-        "gdrive_folder_rel"
+        "gdrive_folder_rel", "project_key"
     ]
     total = 0
     with_portal_url = 0
@@ -153,7 +153,7 @@ def main():
         writer.writerow(fields)
         for row in reader:
             rank = int(row["rank"])
-            lane = (rank - 1) % 4  # Strict 4-lane deterministic sharding (20% of 20 runners)
+            lane = (rank - 1) % 20  # 20-lane deterministic sharding across full GitHub Actions pool
             pname = row["project_name"].strip()
             dname = row["developer_name"].strip()
             country = row["country"].strip()
@@ -169,18 +169,19 @@ def main():
             if d_url:
                 with_dev_url += 1
 
+            pkey = f"{np}||{country.lower()}"
             pid = f"PRJ_{rank:06d}_{hashlib.md5(f'{np}||{country}'.encode()).hexdigest()[:8]}"
             gdrive_rel = f"{slugify(country)}/{slugify(dname)}/{slugify(pname)}"
             writer.writerow([
                 rank, lane, pid, pname, dname, country, listings, main_portal,
-                p_url, d_url, gdrive_rel
+                p_url, d_url, gdrive_rel, pkey
             ])
             total += 1
 
     md5_hex = hashlib.md5(out_csv.read_bytes()).hexdigest()
     meta = {
         "total_projects_queued": total,
-        "lanes": 4,
+        "lanes": 20,
         "seeded_with_official_portal_url": with_portal_url,
         "seeded_with_official_developer_url": with_dev_url,
         "queue_csv_bytes": out_csv.stat().st_size,
@@ -192,10 +193,10 @@ def main():
 
     # 5. Upload queue CSV + metadata to Google Drive with MD5 check
     remote_dir = "gdrive:Global_Project_Brochures_Database/_master"
-    subprocess.run(["rclone", "copyto", str(out_csv), f"{remote_dir}/brochure_queue_53539.csv"], check=True)
+    subprocess.run(["rclone", "copyto", str(out_csv), f"{remote_dir}/brochure_queue_75562.csv"], check=True)
     subprocess.run(["rclone", "copyto", str(meta_path), f"{remote_dir}/brochure_queue_meta.json"], check=True)
     # Verify remote MD5
-    chk = subprocess.run(["rclone", "md5sum", f"{remote_dir}/brochure_queue_53539.csv"], capture_output=True, text=True, check=True)
+    chk = subprocess.run(["rclone", "md5sum", f"{remote_dir}/brochure_queue_75562.csv"], capture_output=True, text=True, check=True)
     remote_md5 = chk.stdout.strip().split()[0] if chk.stdout.strip() else ""
     assert remote_md5 == md5_hex, f"MD5 mismatch: local={md5_hex} remote={remote_md5}"
     print(f"UPLOADED & 100% MD5 VERIFIED on Google Drive: {remote_md5}")

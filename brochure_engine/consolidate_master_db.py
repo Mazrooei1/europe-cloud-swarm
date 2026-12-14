@@ -222,7 +222,7 @@ def main():
 
     summary = {
         "consolidated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "target_queue_size": 53539,
+        "target_queue_size": 75562,
         "projects_processed": len(ledger_rows),
         "status_breakdown": dict(status_counts),
         "brochure_files_archived": len(b_batch),
