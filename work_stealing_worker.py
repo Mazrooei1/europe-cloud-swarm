@@ -69,6 +69,7 @@ def run_detail_enrich_task(
 ADAPTER_RUNNERS = {
     "detail_enrich": run_detail_enrich_task,
     "boligsiden": v5.run_boligsiden_task,
+    "athome_lu": v5.run_athome_lu_task,
     "immoweb": v5.run_immoweb_task,
     "ss_lv": v5.run_ss_lv_task,
     "gumtree": v5.run_gumtree_task,

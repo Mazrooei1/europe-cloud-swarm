@@ -1885,6 +1885,88 @@ def run_athome_lu_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str
             html = resp.text
         except Exception:
             break
+
+        # Primary: Rich embedded window.__INITIAL_STATE__.search.list JSON (100% E.164 phone + brokerage + GPS + beds/baths/area/photos/desc)
+        items_json = []
+        m_init = re.search(r'window\.__INITIAL_STATE__\s*=\s*(\{.*?\});?\s*</script>', html, re.S)
+        if m_init:
+            try:
+                raw_j = re.sub(r'\bundefined\b', 'null', m_init.group(1))
+                st_j = json.loads(raw_j)
+                items_json = (st_j.get("search") or {}).get("list") or []
+            except Exception:
+                items_json = []
+
+        if items_json:
+            for it in items_json:
+                if not isinstance(it, dict):
+                    continue
+                lid = str(it.get("id") or "")
+                if not lid:
+                    continue
+                with seen_lock:
+                    if lid in seen:
+                        continue
+                    seen.add(lid)
+                perm = ((it.get("meta") or {}).get("permalink") or {})
+                lk = perm.get("en") or perm.get("fr") or perm.get("de") or f"/{task['path']}/id-{lid}.html"
+                full_url = lk if lk.startswith("http") else f"https://www.athome.lu{lk}"
+                geo = it.get("geo") or {}
+                city = str(geo.get("cityName") or "Luxembourg")
+                state = str(geo.get("region") or "")
+                postal = str(geo.get("postalCode") or "")
+                street = str(geo.get("streetAddress") or "")
+                lat = lon = None
+                try:
+                    if geo.get("lat") is not None:
+                        lat = float(geo["lat"])
+                    if geo.get("lon") is not None:
+                        lon = float(geo["lon"])
+                except Exception:
+                    pass
+                tr = it.get("transaction") or {}
+                tr_pr = tr.get("price") if isinstance(tr.get("price"), dict) else {}
+                raw_pr = it.get("price") or tr_pr.get("min") or it.get("price_min") or it.get("minChildrenPrice")
+                price_val = float(raw_pr) if isinstance(raw_pr, (int, float)) and raw_pr > 0 else None
+                beds = it.get("bedroomsCount")
+                if beds is None:
+                    beds = it.get("minBedroomsCount")
+                baths = it.get("bathroomsCount")
+                area = it.get("propertySurface") or it.get("minPropertySurface")
+                area_sqm = float(area) if isinstance(area, (int, float)) and area > 0 else None
+                desc_obj = it.get("description")
+                if isinstance(desc_obj, dict):
+                    desc = str(desc_obj.get("en") or desc_obj.get("fr") or desc_obj.get("de") or "")[:1500]
+                else:
+                    desc = str(desc_obj or "")[:1500]
+                pub = it.get("publisher") or {}
+                brok = str(pub.get("name") or "")[:120]
+                raw_ph = pub.get("phone1") or pub.get("phone2") or ""
+                e164_ph = normalize_phone_e164(str(raw_ph), str(geo.get("country") or cc).upper()) if raw_ph else ""
+                photos = []
+                for med in ((it.get("media") or {}).get("items") or [])[:10]:
+                    if isinstance(med, dict) and med.get("uri"):
+                        u_m = str(med["uri"])
+                        photos.append(u_m if u_m.startswith("http") else f"https://i1.static.athome.eu/images/annonces2/image_{u_m}")
+                sub_t = str(it.get("immotype") or it.get("propertySubType") or task["cat"])
+                title = str(it.get("title") or f"{sub_t.title()} in {city} (#{lid})")[:200]
+                out.append(_make_record(
+                    domain=domain, cc=cc, listing_id=lid, url=full_url,
+                    title=title, category=task["cat"], sub_type=sub_t, purpose=task["purpose"],
+                    price_local=price_val, currency="EUR",
+                    bedrooms=int(beds) if isinstance(beds, (int, float)) else None,
+                    bathrooms=int(baths) if isinstance(baths, (int, float)) else None,
+                    area_sqm=area_sqm, city=city, state=state, postal=postal,
+                    full_address=", ".join(x for x in (street, postal, city) if x),
+                    lat=lat, lon=lon, photos_urls=photos,
+                    brokerage_name=brok, agent_phone=e164_ph or "",
+                    description=desc,
+                ))
+            if len(items_json) < 10:
+                break
+            continue
+
+        # Fallback: lightweight HTML link parser
         links = list(dict.fromkeys(re.findall(r'(?:https://www\.athome\.lu)?(/(?:vente|location)/[^"<> \']+?/id-\d+)', html)))
         if not links:
             break
@@ -2451,17 +2533,33 @@ def run_gumtree_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str],
             html = resp.text
         except Exception:
             break
+        # Pull exact titles & URLs from embedded CollectionPage JSON-LD itemListElement when present
+        ld_titles: Dict[str, str] = {}
+        for m_ld in re.finditer(r'<script[^>]+application/ld\+json[^>]*>(.*?)</script>', html, re.S):
+            if "itemListElement" not in m_ld.group(1):
+                continue
+            try:
+                jg = json.loads(m_ld.group(1))
+                els = (jg.get("mainEntity") or jg).get("itemListElement") or []
+                for el in els:
+                    u_el = str(el.get("url") or "")
+                    m_id = re.search(r'/(\d{7,12})(?:$|\?)', u_el)
+                    if m_id and el.get("name"):
+                        ld_titles[m_id.group(1)] = str(el["name"]).strip()
+            except Exception:
+                pass
         links = list(dict.fromkeys(re.findall(r'href="(/p/[^"<>?#]+/(\d{7,12}))"', html)))
         if not links:
             break
         prices = re.findall(r'£([\d,]{2,10})', html)
+        imgs = re.findall(r'https://media\.gumtree\.com/[^"\'\s]+?\.(?:jpg|jpeg|webp)', html)
         for idx, (lk, lid) in enumerate(links):
             with seen_lock:
                 if lid in seen:
                     continue
                 seen.add(lid)
             parts = [p for p in lk.strip("/").split("/") if p]
-            slug = parts[-2].replace("-", " ").title() if len(parts) >= 3 else f"Gumtree {lid}"
+            slug = ld_titles.get(lid) or (parts[-2].replace("-", " ").title() if len(parts) >= 3 else f"Gumtree {lid}")
             sub_t = parts[1].replace("-", " ").title() if len(parts) >= 2 else task["cslug"]
             m_bed = re.search(r'\b(\d{1,2})\s*(?:bed|bedroom|br)\b', slug, re.I)
             beds = int(m_bed.group(1)) if m_bed else None
@@ -2480,6 +2578,7 @@ def run_gumtree_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[str],
                 purpose="rent" if task["purpose"].lower() == "rent" else "sale",
                 price_local=price_val, currency="GBP",
                 bedrooms=beds, area_sqm=area_sqm, city=city_lbl,
+                photos_urls=[imgs[idx]] if idx < len(imgs) else None,
             ))
         if len(links) < 12:
             break
@@ -2865,6 +2964,59 @@ def run_boligportal_task(domain: str, cc: str, task: Dict[str, Any], seen: Set[s
             html = resp.text
         except Exception:
             break
+
+        # Primary: Rich embedded <script id="store" type="application/json"> -> props.page_props.results
+        store_items = []
+        m_st = re.search(r'<script id="store" type="application/json">(.*?)</script>', html, re.S)
+        if m_st:
+            try:
+                jb = json.loads(m_st.group(1))
+                store_items = ((jb.get("props") or {}).get("page_props") or {}).get("results") or []
+            except Exception:
+                store_items = []
+
+        if store_items:
+            for it in store_items:
+                if not isinstance(it, dict):
+                    continue
+                lid = str(it.get("id") or "")
+                if not lid:
+                    continue
+                with seen_lock:
+                    if lid in seen:
+                        continue
+                    seen.add(lid)
+                lk = str(it.get("url") or f"/{task['tp']}/{task['city']}/id-{lid}")
+                full_url = lk if lk.startswith("http") else f"https://www.boligportal.dk{lk}"
+                loc = it.get("location") or {}
+                lat = float(loc["lat"]) if isinstance(loc.get("lat"), (int, float)) else None
+                lon = float(loc["lng"]) if isinstance(loc.get("lng"), (int, float)) else None
+                photos = [str(im["url"]) for im in (it.get("images") or [])[:10] if isinstance(im, dict) and im.get("url")]
+                raw_ph = it.get("ad_phone_number") or ""
+                e164_ph = normalize_phone_e164(str(raw_ph), "DK") if raw_ph else ""
+                price_val = float(it["monthly_rent"]) if isinstance(it.get("monthly_rent"), (int, float)) else None
+                area_sqm = float(it["size_m2"]) if isinstance(it.get("size_m2"), (int, float)) else None
+                rooms = int(it["rooms"]) if isinstance(it.get("rooms"), (int, float)) else None
+                out.append(_make_record(
+                    domain=domain, cc=cc, listing_id=lid, url=full_url,
+                    title=str(it.get("title") or f"{task['tp'].title()} - {city_lbl}")[:200],
+                    category="Residential", sub_type=str(it.get("category") or task["tp"]), purpose="rent",
+                    price_local=price_val, currency=str(it.get("monthly_rent_currency") or "DKK"),
+                    bedrooms=rooms, area_sqm=area_sqm,
+                    city=str(it.get("city") or city_lbl),
+                    neighborhood=str(it.get("city_area") or ""),
+                    postal=str(it.get("postal_code") or ""),
+                    full_address=str(it.get("formatted_address") or it.get("display_address") or ""),
+                    lat=lat, lon=lon, photos_urls=photos,
+                    agent_name=str(it.get("group_member_contact_first_name") or ""),
+                    agent_phone=e164_ph or "",
+                    description=str(it.get("description") or "")[:1500],
+                    date_posted=str(it.get("advertised_date") or it.get("created") or "")[:30],
+                ))
+            if len(store_items) < 10:
+                break
+            continue
+
         matches = list(dict.fromkeys(link_re.findall(html)))
         if not matches:
             break
