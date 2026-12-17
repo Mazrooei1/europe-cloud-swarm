@@ -1,0 +1,170 @@
+name: Phase 1 Mandatory Fields Swarm (3 Lanes/Portal — E.164 + Brokerage + Images)
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_minutes:
+        description: 'Soft time budget per runner in minutes (default 180)'
+        required: false
+        default: '180'
+      workers:
+        description: 'Concurrent HTTP/2 workers per lane (default 6, memory-safe)'
+        required: false
+        default: '6'
+      dest_folder:
+        description: 'Google Drive target folder under Global_Cloud_Swarm_Exports'
+        required: false
+        default: 'portals_v4_enriched'
+
+jobs:
+  build_p1_3lane_matrix:
+    name: Build 42-Portal x 3-Lane Phase 1 Matrix
+    runs-on: [self-hosted, Linux, ARM64, hetzner]
+    outputs:
+      hz_matrix: ${{ steps.gen.outputs.hz_matrix }}
+      gh_matrix: ${{ steps.gen.outputs.gh_matrix }}
+    steps:
+      - name: Generate 3-Lane-Per-Portal Matrices (Sorted by Lowest % Complete)
+        id: gen
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          # Top 36 lowest-% Phase 1 portals -> 36 x 3 = 108 Hetzner ARM64 lanes
+          hz_portals = [
+              ("mubawab.tn", "TN", 95000),
+              ("mubawab.ma", "MA", 95000),
+              ("place.ge", "GE", 351000),
+              ("propertybook.co.zw", "ZW", 74250),
+              ("citymax-gt.com", "GT", 105000),
+              ("hitad.lk", "LK", 351000),
+              ("houseinrwanda.com", "RW", 55000),
+              ("reality.sk", "SK", 243000),
+              ("kleinanzeigen.de", "DE", 2500000),
+              ("bayut.jo", "JO", 71250),
+              ("angocasa.com", "AO", 55000),
+              ("etuovi.com", "FI", 180000),
+              ("xe.gr", "GR", 135000),
+              ("hybel.no", "NO", 25000),
+              ("magicbricks.com", "IN", 1200000),
+              ("marktplaats.nl", "NL", 1900000),
+              ("4zida.rs", "RS", 243000),
+              ("athome.lu", "LU", 180000),
+              ("kilid.com", "IR", 128250),
+              ("corotos.com.do", "DO", 105000),
+              ("imot.bg", "BG", 180000),
+              ("dom.ria.com", "UA", 180000),
+              ("nehnutelnosti.sk", "SK", 180000),
+              ("olx.com.pk", "PK", 195000),
+              ("ikman.lk", "LK", 260000),
+              ("craigslist.org", "US", 2500000),
+              ("immobilienscout24.at", "AT", 95000),
+              ("athome.co.jp", "JP", 1200000),
+              ("blocket.se", "SE", 135000),
+              ("bienici.com", "FR", 700000),
+              ("rightmove.co.uk", "GB", 850000),
+              ("willhaben.at", "AT", 380000),
+              ("olx.pl", "PL", 1600000),
+              ("olx.uz", "UZ", 260000),
+              ("chotot.com", "VN", 195000),
+              ("2dehands.be", "BE", 135000),
+          ]
+          # Remaining 6 Phase 1 portals -> 6 x 3 = 18 GitHub-hosted ubuntu-latest lanes
+          gh_portals = [
+              ("olx.kz", "KZ", 195000),
+              ("clasipar.paraguay.com", "PY", 105000),
+              ("privateproperty.co.za", "ZA", 41250),
+              ("bolha.com", "SI", 135000),
+              ("olx.ro", "RO", 135000),
+              ("olx.ua", "UA", 135000),
+          ]
+          hz_inc = [{"domain": d, "cc": cc, "cap": cap, "part": p} for d, cc, cap in hz_portals for p in (0, 1, 2)]
+          gh_inc = [{"domain": d, "cc": cc, "cap": cap, "part": p} for d, cc, cap in gh_portals for p in (0, 1, 2)]
+          print(f"hz_matrix={json.dumps({'include': hz_inc}, separators=(',', ':'))}")
+          print(f"gh_matrix={json.dumps({'include': gh_inc}, separators=(',', ':'))}")
+          PY
+
+  enrich_p1_hetzner:
+    name: P1-HZ ${{ matrix.domain }} [L${{ matrix.part }}/3]
+    needs: build_p1_3lane_matrix
+    runs-on: [self-hosted, Linux, ARM64, hetzner]
+    timeout-minutes: 210
+    strategy:
+      fail-fast: false
+      max-parallel: 108
+      matrix: ${{ fromJson(needs.build_p1_3lane_matrix.outputs.hz_matrix) }}
+
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Verify Pre-Baked Python & rclone Environment
+        run: |
+          command -v rclone >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq rclone)
+          python3 -c "import curl_cffi, bs4, lxml" 2>/dev/null || pip3 install --break-system-packages -q -r requirements.txt
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Run Phase 1 Mandatory-Field Detail Extractor (E.164 + Brokerage + Images)
+        run: |
+          DEST="${{ github.event.inputs.dest_folder || 'portals_v4_enriched' }}"
+          MAX_M="${{ github.event.inputs.max_minutes || '180' }}"
+          W="${{ github.event.inputs.workers || '6' }}"
+          python3 universal_cloud_worker_v4.py \
+            --domain "${{ matrix.domain }}" \
+            --country-code "${{ matrix.cc }}" \
+            --capacity "${{ matrix.cap }}" \
+            --workers "$W" \
+            --partition-id "${{ matrix.part }}" \
+            --num-partitions 3 \
+            --max-minutes "$MAX_M" \
+            --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/${DEST}/${{ matrix.domain }}" \
+            --force-restart \
+            --relaxed-url-filter
+
+  enrich_p1_gh:
+    name: P1-GH ${{ matrix.domain }} [L${{ matrix.part }}/3]
+    needs: build_p1_3lane_matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 210
+    strategy:
+      fail-fast: false
+      max-parallel: 18
+      matrix: ${{ fromJson(needs.build_p1_3lane_matrix.outputs.gh_matrix) }}
+
+    steps:
+      - name: Checkout Cloud Swarm Repository
+        uses: actions/checkout@v4
+
+      - name: Install Python & rclone Dependencies
+        run: |
+          command -v rclone >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq rclone)
+          pip3 install -q -r requirements.txt
+
+      - name: Configure rclone Google Drive Remote
+        env:
+          RCLONE_CONFIG_CONTENT: ${{ secrets.RCLONE_CONFIG }}
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONFIG_CONTENT" > ~/.config/rclone/rclone.conf
+
+      - name: Run Phase 1 Mandatory-Field Detail Extractor (GH-Hosted)
+        run: |
+          DEST="${{ github.event.inputs.dest_folder || 'portals_v4_enriched' }}"
+          MAX_M="${{ github.event.inputs.max_minutes || '180' }}"
+          W="${{ github.event.inputs.workers || '6' }}"
+          python3 universal_cloud_worker_v4.py \
+            --domain "${{ matrix.domain }}" \
+            --country-code "${{ matrix.cc }}" \
+            --capacity "${{ matrix.cap }}" \
+            --workers "$W" \
+            --partition-id "${{ matrix.part }}" \
+            --num-partitions 3 \
+            --max-minutes "$MAX_M" \
+            --rclone-dest "gdrive:Global_Cloud_Swarm_Exports/${DEST}/${{ matrix.domain }}" \
+            --force-restart \
+            --relaxed-url-filter
